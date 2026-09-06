@@ -1,0 +1,666 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using QuickBackup.Controllers;
+using QuickBackup.Models;
+
+namespace QuickBackup.Services;
+
+/// <summary>
+/// Comprehensive verification test suite for QuickBackup Phase 1 & 2 engine, controllers, and models.
+/// Executable directly without external test framework dependencies.
+/// </summary>
+public static class EngineTestRunner
+{
+    public static async Task<int> RunAllTestsAsync()
+    {
+        Console.WriteLine("==================================================");
+        Console.WriteLine("Running QuickBackup Verification Test Suite (Phases 1 & 2)");
+        Console.WriteLine("==================================================");
+
+        int passed = 0;
+        int failed = 0;
+
+        async Task RunTest(string testName, Func<Task> testFunc)
+        {
+            Console.Write($"[TEST] {testName} ... ");
+            try
+            {
+                await testFunc();
+                Console.ForegroundColor = ConsoleColor.Green;
+                Console.WriteLine("PASSED");
+                Console.ResetColor();
+                passed++;
+            }
+            catch (Exception ex)
+            {
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine($"FAILED: {ex.Message}");
+                Console.ResetColor();
+                Console.WriteLine(ex.ToString());
+                failed++;
+            }
+        }
+
+        await RunTest("FileMetadata Equality and Serialization", TestFileMetadata);
+        await RunTest("AppConfiguration and BackupProfile JSON Serialization", TestConfigurationSerialization);
+        await RunTest("ProfileStorageService Atomic Save and Load", TestProfileStorageService);
+        await RunTest("DiffEngine Snapshot Scanning and Change Detection", TestDiffEngine);
+        await RunTest("ArchiveEngine Zip Creation and Structure Preservation", TestArchiveEngineCreation);
+        await RunTest("ArchiveEngine Multiple Sources and Sanitization", TestArchiveEngineMultipleSourcesAndSanitization);
+        await RunTest("ArchiveEngine Cancellation and Cleanup", TestArchiveEngineCancellation);
+        await RunTest("ProfileController CRUD and Validation", TestProfileControllerCrudAndValidation);
+        await RunTest("SchedulerService Periodic Trigger and Lifecycle", TestSchedulerServiceLifecycle);
+        await RunTest("BackupController Orchestration, Zero-Write Idle, and Cancellation", TestBackupControllerOrchestration);
+
+        Console.WriteLine("==================================================");
+        Console.WriteLine($"Results: {passed} passed, {failed} failed.");
+        Console.WriteLine("==================================================");
+
+        return failed > 0 ? 1 : 0;
+    }
+
+    private static Task TestFileMetadata()
+    {
+        var meta1 = new FileMetadata("/path/to/file.txt", 1024, new DateTime(2026, 9, 6, 3, 0, 0, DateTimeKind.Utc));
+        var meta2 = new FileMetadata("/path/to/file.txt", 1024, new DateTime(2026, 9, 6, 3, 0, 0, DateTimeKind.Utc));
+        var meta3 = new FileMetadata("/path/to/file.txt", 2048, new DateTime(2026, 9, 6, 3, 0, 0, DateTimeKind.Utc));
+
+        Assert(meta1.Equals(meta2), "meta1 should equal meta2");
+        Assert(!meta1.Equals(meta3), "meta1 should not equal meta3 due to size difference");
+        Assert(meta1.GetHashCode() == meta2.GetHashCode(), "Hash codes should match for equal instances");
+
+        string json = JsonSerializer.Serialize(meta1);
+        var deserialized = JsonSerializer.Deserialize<FileMetadata>(json);
+        Assert(deserialized != null, "Deserialized metadata should not be null");
+        Assert(meta1.Equals(deserialized), "Deserialized should equal original");
+
+        return Task.CompletedTask;
+    }
+
+    private static Task TestConfigurationSerialization()
+    {
+        var config = new AppConfiguration();
+        var profile = new BackupProfile
+        {
+            Name = "Game Saves",
+            DestinationPath = "/backups/games",
+            IntervalMinutes = 30,
+            IsEnabled = true,
+            SourcePaths = new List<string> { "/games/save1", "/games/save2" },
+            LastRunUtc = DateTime.UtcNow
+        };
+        profile.LastSnapshot["/games/save1/slot1.sav"] = new FileMetadata("/games/save1/slot1.sav", 4096, DateTime.UtcNow);
+        config.Profiles.Add(profile);
+
+        var options = new JsonSerializerOptions { WriteIndented = true };
+        string json = JsonSerializer.Serialize(config, options);
+
+        Assert(json.Contains("Game Saves"), "Serialized JSON should contain profile name");
+        Assert(json.Contains("/backups/games"), "Serialized JSON should contain destination path");
+
+        var deserialized = JsonSerializer.Deserialize<AppConfiguration>(json, options);
+        Assert(deserialized != null, "Deserialized config should not be null");
+        Assert(deserialized.Profiles.Count == 1, "Should deserialize 1 profile");
+        Assert(deserialized.Profiles[0].Name == "Game Saves", "Profile name should match");
+        Assert(deserialized.Profiles[0].SourcePaths.Count == 2, "Source paths count should match");
+        Assert(deserialized.Profiles[0].LastSnapshot.ContainsKey("/games/save1/slot1.sav"), "Snapshot key should be preserved");
+
+        return Task.CompletedTask;
+    }
+
+    private static async Task TestProfileStorageService()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "qb_test_storage_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string storageFile = Path.Combine(tempDir, "profiles.json");
+            var service = new ProfileStorageService(storageFile);
+
+            // 1. Initial load from non-existent file returns default empty config
+            var initialConfig = await service.LoadAsync();
+            Assert(initialConfig != null, "Initial config must not be null");
+            Assert(initialConfig.Profiles.Count == 0, "Initial config should have 0 profiles");
+
+            // 2. Save a configuration atomically
+            var configToSave = new AppConfiguration();
+            configToSave.Profiles.Add(new BackupProfile
+            {
+                Name = "Work Docs",
+                DestinationPath = Path.Combine(tempDir, "dest"),
+                IntervalMinutes = 60,
+                SourcePaths = new List<string> { Path.Combine(tempDir, "docs") }
+            });
+
+            await service.SaveAsync(configToSave);
+
+            Assert(File.Exists(storageFile), "Saved storage file must exist on disk");
+
+            // Verify no leftover .tmp files
+            var tmpFiles = Directory.GetFiles(tempDir, "*.tmp");
+            Assert(tmpFiles.Length == 0, "There should be no leftover .tmp files after atomic save");
+
+            // 3. Load saved configuration
+            var loadedConfig = await service.LoadAsync();
+            Assert(loadedConfig.Profiles.Count == 1, "Loaded config should have 1 profile");
+            Assert(loadedConfig.Profiles[0].Name == "Work Docs", "Profile name should match saved value");
+
+            // 4. Test synchronous Load & Save methods
+            configToSave.Profiles[0].Name = "Work Docs Updated";
+            service.Save(configToSave);
+            var reloadedSync = service.Load();
+            Assert(reloadedSync.Profiles[0].Name == "Work Docs Updated", "Synchronous reload should reflect update");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static async Task TestDiffEngine()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "qb_test_diff_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string subDir = Path.Combine(tempDir, "subfolder");
+            Directory.CreateDirectory(subDir);
+
+            string file1 = Path.Combine(tempDir, "file1.txt");
+            string file2 = Path.Combine(subDir, "file2.txt");
+
+            await File.WriteAllTextAsync(file1, "Hello World 1");
+            await File.WriteAllTextAsync(file2, "Hello World 2");
+
+            var engine = new DiffEngine();
+
+            // 1. Initial scan
+            var snapshot1 = await engine.ScanSourcesAsync(new[] { tempDir });
+            Assert(snapshot1.Count == 2, $"Expected 2 files in initial scan, got {snapshot1.Count}");
+
+            var diff1 = engine.ComputeDiff(null, snapshot1);
+            Assert(diff1.HasChanges, "Initial scan should detect changes (all added)");
+            Assert(diff1.AddedFiles.Count == 2, "Expected 2 added files in initial diff");
+
+            // 2. Scan again without changes
+            var snapshot2 = engine.ScanSources(new[] { tempDir });
+            var diff2 = engine.ComputeDiff(snapshot1, snapshot2);
+            Assert(!diff2.HasChanges, "Diff without modifications should report NO changes");
+            Assert(diff2.UnchangedFiles.Count == 2, "Expected 2 unchanged files");
+            Assert(!engine.HasChanges(snapshot1, snapshot2), "HasChanges helper should return false");
+
+            // 3. Modify an existing file
+            await Task.Delay(50); // Ensure timestamp advances
+            await File.WriteAllTextAsync(file1, "Modified content with longer text!");
+            File.SetLastWriteTimeUtc(file1, DateTime.UtcNow);
+
+            var snapshot3 = engine.ScanSources(new[] { tempDir });
+            var diff3 = engine.ComputeDiff(snapshot1, snapshot3);
+            Assert(diff3.HasChanges, "Modified file should trigger changes");
+            Assert(diff3.ModifiedFiles.Count == 1, "Expected 1 modified file");
+            Assert(diff3.UnchangedFiles.Count == 1, "Expected 1 unchanged file");
+
+            // 4. Add a new file
+            string file3 = Path.Combine(tempDir, "file3.txt");
+            await File.WriteAllTextAsync(file3, "New file 3");
+
+            var snapshot4 = engine.ScanSources(new[] { tempDir });
+            var diff4 = engine.ComputeDiff(snapshot3, snapshot4);
+            Assert(diff4.HasChanges, "Adding a file should trigger changes");
+            Assert(diff4.AddedFiles.Count == 1, "Expected 1 added file");
+
+            // 5. Remove a file
+            File.Delete(file3);
+            var snapshot5 = engine.ScanSources(new[] { tempDir });
+            var diff5 = engine.ComputeDiff(snapshot4, snapshot5);
+            Assert(diff5.HasChanges, "Deleting a file should trigger changes");
+            Assert(diff5.RemovedFiles.Count == 1, "Expected 1 removed file");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static async Task TestArchiveEngineCreation()
+    {
+        string sourceDir = Path.Combine(Path.GetTempPath(), "qb_test_archive_src_" + Guid.NewGuid().ToString("N"));
+        string destDir = Path.Combine(Path.GetTempPath(), "qb_test_archive_dst_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(sourceDir);
+        Directory.CreateDirectory(destDir);
+
+        try
+        {
+            string subDir = Path.Combine(sourceDir, "sub");
+            Directory.CreateDirectory(subDir);
+
+            string file1 = Path.Combine(sourceDir, "root.txt");
+            string file2 = Path.Combine(subDir, "nested.dat");
+
+            await File.WriteAllTextAsync(file1, "Root file content");
+            await File.WriteAllBytesAsync(file2, new byte[1024 * 50]); // 50 KB
+
+            var progressReports = new List<BackupProgressInfo>();
+            var progress = new Progress<BackupProgressInfo>(p => progressReports.Add(p));
+
+            var engine = new ArchiveEngine();
+            string zipPath = await engine.CreateArchiveAsync(
+                destDir,
+                "TestProfile",
+                new[] { sourceDir },
+                progress);
+
+            Assert(File.Exists(zipPath), "Generated zip archive must exist");
+
+            // Verify file name format: <ProfileName>_YYYY-MM-DD_HH-mm-ss.zip
+            string zipName = Path.GetFileName(zipPath);
+            Assert(Regex.IsMatch(zipName, @"^TestProfile_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.zip$"),
+                $"Zip file name '{zipName}' does not match expected format '<ProfileName>_YYYY-MM-DD_HH-mm-ss.zip'");
+
+            // Inspect zip archive entries and relative paths
+            using (var archive = ZipFile.OpenRead(zipPath))
+            {
+                Assert(archive.Entries.Count == 2, $"Expected 2 zip entries, got {archive.Entries.Count}");
+
+                var entryNames = archive.Entries.Select(e => e.FullName).ToList();
+                Assert(entryNames.Contains("root.txt"), "Archive should contain 'root.txt'");
+                Assert(entryNames.Contains("sub/nested.dat"), "Archive should contain 'sub/nested.dat' with forward slash");
+
+                // Verify entry content
+                var rootEntry = archive.GetEntry("root.txt")!;
+                using var reader = new StreamReader(rootEntry.Open());
+                string rootContent = await reader.ReadToEndAsync();
+                Assert(rootContent == "Root file content", "Extracted content must match original");
+            }
+
+            // Verify no leftover .tmp files
+            var tmpFiles = Directory.GetFiles(destDir, "*.tmp");
+            Assert(tmpFiles.Length == 0, "No .tmp files should be left in destination");
+        }
+        finally
+        {
+            SafeDeleteDirectory(sourceDir);
+            SafeDeleteDirectory(destDir);
+        }
+    }
+
+    private static async Task TestArchiveEngineMultipleSourcesAndSanitization()
+    {
+        string rootDir = Path.Combine(Path.GetTempPath(), "qb_test_multi_" + Guid.NewGuid().ToString("N"));
+        string destDir = Path.Combine(Path.GetTempPath(), "qb_test_multi_dst_" + Guid.NewGuid().ToString("N"));
+
+        Directory.CreateDirectory(rootDir);
+        Directory.CreateDirectory(destDir);
+
+        try
+        {
+            string dirA = Path.Combine(rootDir, "DirA");
+            string dirB = Path.Combine(rootDir, "DirB");
+            Directory.CreateDirectory(dirA);
+            Directory.CreateDirectory(dirB);
+
+            string fileA = Path.Combine(dirA, "fileA.txt");
+            string fileB = Path.Combine(dirB, "fileB.txt");
+            string standaloneFile = Path.Combine(rootDir, "standalone.txt");
+
+            await File.WriteAllTextAsync(fileA, "Content A");
+            await File.WriteAllTextAsync(fileB, "Content B");
+            await File.WriteAllTextAsync(standaloneFile, "Standalone Content");
+
+            var engine = new ArchiveEngine();
+            string rawProfileName = "My:Special/Profile*Name?";
+            string zipPath = await engine.CreateArchiveAsync(
+                destDir,
+                rawProfileName,
+                new[] { dirA, dirB, standaloneFile });
+
+            Assert(File.Exists(zipPath), "Archive with sanitized filename must exist");
+
+            string zipName = Path.GetFileName(zipPath);
+            Assert(!zipName.Contains(':') && !zipName.Contains('/') && !zipName.Contains('*') && !zipName.Contains('?'),
+                "Zip filename should not contain invalid characters");
+            Assert(zipName.EndsWith(".zip"), "Zip filename must end with .zip");
+
+            using (var archive = ZipFile.OpenRead(zipPath))
+            {
+                Assert(archive.Entries.Count == 3, $"Expected 3 entries in multi-source archive, got {archive.Entries.Count}");
+
+                var entryNames = archive.Entries.Select(e => e.FullName).ToList();
+                Assert(entryNames.Contains("DirA/fileA.txt"), "Should contain 'DirA/fileA.txt'");
+                Assert(entryNames.Contains("DirB/fileB.txt"), "Should contain 'DirB/fileB.txt'");
+                Assert(entryNames.Contains("standalone.txt"), "Should contain 'standalone.txt'");
+
+                var standaloneEntry = archive.GetEntry("standalone.txt")!;
+                using var reader = new StreamReader(standaloneEntry.Open());
+                string text = await reader.ReadToEndAsync();
+                Assert(text == "Standalone Content", "Standalone file content must match");
+            }
+        }
+        finally
+        {
+            SafeDeleteDirectory(rootDir);
+            SafeDeleteDirectory(destDir);
+        }
+    }
+
+    private static async Task TestArchiveEngineCancellation()
+    {
+        string sourceDir = Path.Combine(Path.GetTempPath(), "qb_test_cancel_src_" + Guid.NewGuid().ToString("N"));
+        string destDir = Path.Combine(Path.GetTempPath(), "qb_test_cancel_dst_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(sourceDir);
+        Directory.CreateDirectory(destDir);
+
+        try
+        {
+            // Create a reasonably large file so compression takes multiple buffers
+            string bigFile = Path.Combine(sourceDir, "large.bin");
+            byte[] data = new byte[1024 * 1024 * 10]; // 10 MB
+            new Random(42).NextBytes(data);
+            await File.WriteAllBytesAsync(bigFile, data);
+
+            using var cts = new CancellationTokenSource();
+            var engine = new ArchiveEngine();
+
+            var progress = new Progress<BackupProgressInfo>(p =>
+            {
+                if (p.Percentage > 0)
+                {
+                    cts.Cancel(); // Cancel mid-flight
+                }
+            });
+
+            bool threwCanceled = false;
+            try
+            {
+                await engine.CreateArchiveAsync(
+                    destDir,
+                    "CancelProfile",
+                    new[] { sourceDir },
+                    progress,
+                    cts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                threwCanceled = true;
+            }
+
+            Assert(threwCanceled, "ArchiveEngine should throw OperationCanceledException when cancelled");
+
+            // Verify destination directory has NO files (temp file cleaned up, no final zip created)
+            var remainingFiles = Directory.GetFiles(destDir);
+            Assert(remainingFiles.Length == 0,
+                $"Expected destination directory to be clean after cancellation, but found {remainingFiles.Length} files: {string.Join(", ", remainingFiles)}");
+        }
+        finally
+        {
+            SafeDeleteDirectory(sourceDir);
+            SafeDeleteDirectory(destDir);
+        }
+    }
+
+    private static async Task TestProfileControllerCrudAndValidation()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "qb_test_profile_ctrl_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string storageFile = Path.Combine(tempDir, "profiles.json");
+            var storage = new ProfileStorageService(storageFile);
+            var controller = new ProfileController(storage);
+            await controller.InitializeAsync();
+
+            // 1. Test validation failures
+            var emptyNameResult = controller.ValidateProfile(new BackupProfile { Name = "", DestinationPath = tempDir, SourcePaths = new List<string> { tempDir } });
+            Assert(!emptyNameResult.IsValid, "Empty name should be invalid");
+
+            var badIntervalResult = controller.ValidateProfile(new BackupProfile { Name = "Valid", DestinationPath = tempDir, IntervalMinutes = 0, SourcePaths = new List<string> { tempDir } });
+            Assert(!badIntervalResult.IsValid, "Interval < 1 should be invalid");
+
+            var noSourcesResult = controller.ValidateProfile(new BackupProfile { Name = "Valid", DestinationPath = tempDir, IntervalMinutes = 5, SourcePaths = new List<string>() });
+            Assert(!noSourcesResult.IsValid, "Empty source paths should be invalid");
+
+            // 2. Create valid profile
+            bool addedEventFired = false;
+            controller.ProfileAdded += (s, p) => addedEventFired = true;
+
+            var created = await controller.CreateProfileAsync("Docs Backup", tempDir, 15, new[] { tempDir });
+            Assert(created != null, "Created profile should not be null");
+            Assert(addedEventFired, "ProfileAdded event should fire");
+            Assert(controller.Profiles.Count == 1, "Profiles count should be 1");
+
+            // 3. Test duplicate name validation
+            var duplicateResult = controller.ValidateProfile(new BackupProfile { Name = "Docs Backup", DestinationPath = tempDir, SourcePaths = new List<string> { tempDir } });
+            Assert(!duplicateResult.IsValid, "Duplicate name should be invalid");
+
+            // 4. Test GetProfileById & GetProfileByName
+            var foundById = controller.GetProfileById(created.Id);
+            Assert(foundById != null && foundById.Name == "Docs Backup", "GetProfileById should find profile");
+            var foundByName = controller.GetProfileByName("docs backup"); // case-insensitive check
+            Assert(foundByName != null && foundByName.Id == created.Id, "GetProfileByName should find profile");
+
+            // 5. Update profile
+            bool updatedEventFired = false;
+            controller.ProfileUpdated += (s, p) => updatedEventFired = true;
+
+            created.IntervalMinutes = 30;
+            await controller.UpdateProfileAsync(created);
+            Assert(updatedEventFired, "ProfileUpdated event should fire");
+
+            // Reload via fresh controller to verify persistence
+            var controller2 = new ProfileController(storage);
+            await controller2.InitializeAsync();
+            var reloaded = controller2.GetProfileById(created.Id);
+            Assert(reloaded != null && reloaded.IntervalMinutes == 30, "Persistence should retain updated interval");
+
+            // 6. Delete profile
+            bool deletedEventFired = false;
+            controller2.ProfileDeleted += (s, id) => deletedEventFired = true;
+
+            bool deleted = await controller2.DeleteProfileAsync(created.Id);
+            Assert(deleted, "DeleteProfileAsync should return true");
+            Assert(deletedEventFired, "ProfileDeleted event should fire");
+            Assert(controller2.Profiles.Count == 0, "Profiles count should be 0 after delete");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static async Task TestSchedulerServiceLifecycle()
+    {
+        var scheduler = new SchedulerService(TimeSpan.FromMilliseconds(20));
+
+        var dueProfile = new BackupProfile
+        {
+            Name = "DueProfile",
+            DestinationPath = "/tmp/dst",
+            IntervalMinutes = 1,
+            IsEnabled = true,
+            LastRunUtc = null, // Never run => due immediately
+            SourcePaths = new List<string> { "/tmp/src" }
+        };
+
+        var disabledProfile = new BackupProfile
+        {
+            Name = "DisabledProfile",
+            DestinationPath = "/tmp/dst",
+            IntervalMinutes = 1,
+            IsEnabled = false, // Disabled => should never be due
+            LastRunUtc = null,
+            SourcePaths = new List<string> { "/tmp/src" }
+        };
+
+        var notDueProfile = new BackupProfile
+        {
+            Name = "NotDueProfile",
+            DestinationPath = "/tmp/dst",
+            IntervalMinutes = 60,
+            IsEnabled = true,
+            LastRunUtc = DateTime.UtcNow, // Just ran => not due
+            SourcePaths = new List<string> { "/tmp/src" }
+        };
+
+        // Test helper directly
+        Assert(scheduler.IsProfileDue(dueProfile, DateTime.UtcNow), "dueProfile should be due");
+        Assert(!scheduler.IsProfileDue(disabledProfile, DateTime.UtcNow), "disabledProfile should NOT be due");
+        Assert(!scheduler.IsProfileDue(notDueProfile, DateTime.UtcNow), "notDueProfile should NOT be due");
+
+        // Test periodic timer dispatching
+        var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        scheduler.ProfileDue += (s, e) =>
+        {
+            if (e.Profile.Name == "DueProfile")
+            {
+                tcs.TrySetResult(e.Profile.Name);
+            }
+            else if (e.Profile.Name == "DisabledProfile")
+            {
+                tcs.TrySetException(new InvalidOperationException("Disabled profile should not trigger!"));
+            }
+        };
+
+        var profiles = new List<BackupProfile> { dueProfile, disabledProfile, notDueProfile };
+        scheduler.Start(profiles);
+        Assert(scheduler.IsRunning, "Scheduler should be running");
+
+        var triggeredName = await Task.WhenAny(tcs.Task, Task.Delay(2000));
+        Assert(triggeredName == tcs.Task, "Scheduler should have triggered due profile within timeout");
+        Assert(await tcs.Task == "DueProfile", "Triggered profile should be DueProfile");
+
+        scheduler.Stop();
+        Assert(!scheduler.IsRunning, "Scheduler should be stopped");
+    }
+
+    private static async Task TestBackupControllerOrchestration()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), "qb_test_backup_ctrl_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(baseDir, "source");
+        string dstDir = Path.Combine(baseDir, "destination");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(dstDir);
+
+        try
+        {
+            string testFile = Path.Combine(srcDir, "doc.txt");
+            await File.WriteAllTextAsync(testFile, "Initial content");
+
+            string storageFile = Path.Combine(baseDir, "profiles.json");
+            var storage = new ProfileStorageService(storageFile);
+            var profileCtrl = new ProfileController(storage);
+            await profileCtrl.InitializeAsync();
+
+            var profile = await profileCtrl.CreateProfileAsync("MyBackup", dstDir, 15, new[] { srcDir });
+
+            var diffEngine = new DiffEngine();
+            var archiveEngine = new ArchiveEngine();
+            var scheduler = new SchedulerService(TimeSpan.FromSeconds(60));
+
+            using var backupCtrl = new BackupController(profileCtrl, diffEngine, archiveEngine, scheduler);
+
+            // Step 1: Initial backup -> changes exist -> archive created
+            var progressEvents = new List<BackupProgressInfo>();
+            BackupCompletedEventArgs? completedArgs = null;
+
+            backupCtrl.ProgressChanged += (s, e) => progressEvents.Add(e.Progress);
+            backupCtrl.BackupCompleted += (s, e) => completedArgs = e;
+
+            var result1 = await backupCtrl.TriggerBackupAsync(profile.Id);
+            Assert(result1.Success, "Initial backup should succeed");
+            Assert(result1.HasChanges, "Initial backup should have changes");
+            Assert(File.Exists(result1.ArchivePath), "Archive file should exist on disk");
+            Assert(completedArgs != null && completedArgs.Result.Success, "BackupCompleted event should fire");
+            Assert(progressEvents.Count > 0, "Progress events should be recorded");
+
+            var archives1 = Directory.GetFiles(dstDir, "*.zip");
+            Assert(archives1.Length == 1, $"Expected 1 archive file, found {archives1.Length}");
+
+            // Step 2: Second backup with no changes -> Zero-Write Idle!
+            progressEvents.Clear();
+            completedArgs = null;
+
+            var result2 = await backupCtrl.TriggerBackupAsync(profile.Id);
+            Assert(result2.Success, "Zero-write backup should succeed");
+            Assert(!result2.HasChanges, "Zero-write backup should report NO changes");
+            Assert(result2.ArchivePath == null, "No archive path when zero-write skipped");
+
+            var archives2 = Directory.GetFiles(dstDir, "*.zip");
+            Assert(archives2.Length == 1, "Zero-write idle must NOT create new archive files!");
+
+            // Step 3: Modify file -> changes exist -> second archive created
+            await Task.Delay(50);
+            await File.WriteAllTextAsync(testFile, "Modified content with more bytes!");
+            File.SetLastWriteTimeUtc(testFile, DateTime.UtcNow);
+
+            var result3 = await backupCtrl.TriggerBackupAsync(profile.Id);
+            Assert(result3.Success, "Backup after modification should succeed");
+            Assert(result3.HasChanges, "Backup after modification should detect changes");
+            Assert(File.Exists(result3.ArchivePath), "Second archive file should exist");
+
+            var archives3 = Directory.GetFiles(dstDir, "*.zip");
+            Assert(archives3.Length == 2, "Expected 2 archives after modification");
+
+            // Step 4: Cancellation test
+            string largeFile = Path.Combine(srcDir, "large.dat");
+            byte[] bigData = new byte[1024 * 1024 * 15]; // 15 MB
+            new Random(42).NextBytes(bigData);
+            await File.WriteAllBytesAsync(largeFile, bigData);
+
+            // Hook cancellation into progress
+            void CancelOnProgress(object? s, BackupProgressEventArgs e)
+            {
+                if (e.Progress.Percentage > 0)
+                {
+                    backupCtrl.CancelBackup(profile.Id);
+                }
+            }
+
+            backupCtrl.ProgressChanged += CancelOnProgress;
+            var cancelResult = await backupCtrl.TriggerBackupAsync(profile.Id);
+            backupCtrl.ProgressChanged -= CancelOnProgress;
+
+            Assert(cancelResult.IsCancelled, "Cancelled backup should report IsCancelled = true");
+
+            // Ensure no leftover .tmp files
+            var tmpFiles = Directory.GetFiles(dstDir, "*.tmp");
+            Assert(tmpFiles.Length == 0, "No .tmp files should remain after cancellation");
+        }
+        finally
+        {
+            SafeDeleteDirectory(baseDir);
+        }
+    }
+
+    private static void Assert([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool condition, string message)
+    {
+        if (!condition)
+        {
+            throw new InvalidOperationException($"Assertion failed: {message}");
+        }
+    }
+
+    private static void SafeDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch
+        {
+            // Ignore cleanup failure
+        }
+    }
+}

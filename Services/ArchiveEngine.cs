@@ -1,0 +1,348 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using QuickBackup.Models;
+
+namespace QuickBackup.Services;
+
+/// <summary>
+/// Compresses source files recursively into a standalone, timestamped .zip archive
+/// with cancellation support, atomic file generation, and granular progress reporting.
+/// </summary>
+public sealed class ArchiveEngine : IArchiveEngine
+{
+    private const int BufferSize = 81920; // 80 KB buffer
+
+    public Task<string> CreateBackupAsync(
+        BackupProfile profile,
+        IProgress<BackupProgressInfo>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return CreateArchiveAsync(
+            profile.DestinationPath,
+            profile.Name,
+            profile.SourcePaths,
+            progress,
+            cancellationToken);
+    }
+
+    public async Task<string> CreateArchiveAsync(
+        string destinationDirectory,
+        string profileName,
+        IEnumerable<string> sourcePaths,
+        IProgress<BackupProgressInfo>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
+        ArgumentNullException.ThrowIfNull(sourcePaths);
+
+        string targetDir = Path.GetFullPath(destinationDirectory);
+        Directory.CreateDirectory(targetDir);
+
+        string sanitizedProfileName = SanitizeFileName(profileName);
+        string timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
+        string zipFileName = $"{sanitizedProfileName}_{timestamp}.zip";
+        string finalZipPath = GetUniqueFilePath(targetDir, zipFileName);
+        string tempZipPath = finalZipPath + ".tmp";
+
+        // Collect files to archive and map to relative archive paths
+        var filesToArchive = ResolveFilesToArchive(sourcePaths);
+
+        long totalBytes = 0;
+        foreach (var item in filesToArchive)
+        {
+            try
+            {
+                var fi = new FileInfo(item.FullPath);
+                if (fi.Exists)
+                {
+                    totalBytes += fi.Length;
+                }
+            }
+            catch
+            {
+                // Inaccessible file size
+            }
+        }
+
+        int totalFiles = filesToArchive.Count;
+        int processedFiles = 0;
+        long processedBytes = 0;
+
+        progress?.Report(new BackupProgressInfo
+        {
+            Percentage = 0,
+            CurrentFileName = string.Empty,
+            CurrentOperation = "Initializing backup archive...",
+            ProcessedFiles = 0,
+            TotalFiles = totalFiles,
+            ProcessedBytes = 0,
+            TotalBytes = totalBytes
+        });
+
+        // Ensure stale temp file from aborted previous run is removed
+        SafeDeleteFile(tempZipPath);
+
+        try
+        {
+            await using (var fileStream = new FileStream(
+                tempZipPath,
+                FileMode.CreateNew,
+                FileAccess.ReadWrite,
+                FileShare.None,
+                bufferSize: BufferSize,
+                useAsync: true))
+            {
+                using (var archive = new ZipArchive(fileStream, ZipArchiveMode.Create, leaveOpen: false))
+                {
+                    var addedEntries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                    foreach (var (fullPath, entryPath) in filesToArchive)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        string normalizedEntryPath = entryPath.Replace('\\', '/');
+                        if (addedEntries.Contains(normalizedEntryPath))
+                        {
+                            // Avoid duplicate entry collision
+                            normalizedEntryPath = DisambiguateEntry(normalizedEntryPath, addedEntries);
+                        }
+                        addedEntries.Add(normalizedEntryPath);
+
+                        var fileInfo = new FileInfo(fullPath);
+                        if (!fileInfo.Exists)
+                        {
+                            processedFiles++;
+                            continue;
+                        }
+
+                        var entry = archive.CreateEntry(normalizedEntryPath, CompressionLevel.Optimal);
+                        entry.LastWriteTime = fileInfo.LastWriteTimeUtc;
+
+                        await using (var entryStream = entry.Open())
+                        await using (var sourceStream = new FileStream(
+                            fullPath,
+                            FileMode.Open,
+                            FileAccess.Read,
+                            FileShare.ReadWrite,
+                            bufferSize: BufferSize,
+                            useAsync: true))
+                        {
+                            byte[] buffer = new byte[BufferSize];
+                            int bytesRead;
+
+                            while ((bytesRead = await sourceStream.ReadAsync(buffer, 0, buffer.Length, cancellationToken).ConfigureAwait(false)) > 0)
+                            {
+                                await entryStream.WriteAsync(buffer, 0, bytesRead, cancellationToken).ConfigureAwait(false);
+                                processedBytes += bytesRead;
+
+                                double currentPercent = totalBytes > 0
+                                    ? Math.Min(100.0, (processedBytes / (double)totalBytes) * 100.0)
+                                    : (totalFiles > 0 ? (processedFiles / (double)totalFiles) * 100.0 : 0.0);
+
+                                progress?.Report(new BackupProgressInfo
+                                {
+                                    Percentage = currentPercent,
+                                    CurrentFileName = fileInfo.Name,
+                                    CurrentOperation = $"Compressing: {fileInfo.Name} ({currentPercent:F0}%)",
+                                    ProcessedFiles = processedFiles,
+                                    TotalFiles = totalFiles,
+                                    ProcessedBytes = processedBytes,
+                                    TotalBytes = totalBytes
+                                });
+                            }
+                        }
+
+                        processedFiles++;
+                        double fileCompletedPercent = totalBytes > 0
+                            ? Math.Min(100.0, (processedBytes / (double)totalBytes) * 100.0)
+                            : (totalFiles > 0 ? (processedFiles / (double)totalFiles) * 100.0 : 100.0);
+
+                        progress?.Report(new BackupProgressInfo
+                        {
+                            Percentage = fileCompletedPercent,
+                            CurrentFileName = fileInfo.Name,
+                            CurrentOperation = $"Compressing: {fileInfo.Name} ({fileCompletedPercent:F0}%)",
+                            ProcessedFiles = processedFiles,
+                            TotalFiles = totalFiles,
+                            ProcessedBytes = processedBytes,
+                            TotalBytes = totalBytes
+                        });
+                    }
+                }
+            }
+
+            // Move completed temp archive to final destination
+            File.Move(tempZipPath, finalZipPath, overwrite: true);
+
+            progress?.Report(new BackupProgressInfo
+            {
+                Percentage = 100.0,
+                CurrentFileName = string.Empty,
+                CurrentOperation = "Backup completed successfully.",
+                ProcessedFiles = totalFiles,
+                TotalFiles = totalFiles,
+                ProcessedBytes = totalBytes,
+                TotalBytes = totalBytes,
+                IsCompleted = true
+            });
+
+            return finalZipPath;
+        }
+        catch (OperationCanceledException)
+        {
+            SafeDeleteFile(tempZipPath);
+            progress?.Report(new BackupProgressInfo
+            {
+                Percentage = totalBytes > 0 ? Math.Min(100.0, (processedBytes / (double)totalBytes) * 100.0) : 0,
+                CurrentFileName = string.Empty,
+                CurrentOperation = "Backup was cancelled.",
+                ProcessedFiles = processedFiles,
+                TotalFiles = totalFiles,
+                ProcessedBytes = processedBytes,
+                TotalBytes = totalBytes,
+                IsCancelled = true
+            });
+            throw;
+        }
+        catch (Exception ex)
+        {
+            SafeDeleteFile(tempZipPath);
+            progress?.Report(new BackupProgressInfo
+            {
+                Percentage = totalBytes > 0 ? Math.Min(100.0, (processedBytes / (double)totalBytes) * 100.0) : 0,
+                CurrentFileName = string.Empty,
+                CurrentOperation = $"Backup aborted: {ex.Message}",
+                ProcessedFiles = processedFiles,
+                TotalFiles = totalFiles,
+                ProcessedBytes = processedBytes,
+                TotalBytes = totalBytes,
+                ErrorMessage = ex.Message
+            });
+            throw;
+        }
+    }
+
+    private static List<(string FullPath, string EntryPath)> ResolveFilesToArchive(IEnumerable<string> sourcePaths)
+    {
+        var result = new List<(string FullPath, string EntryPath)>();
+        var sourceList = sourcePaths.Where(p => !string.IsNullOrWhiteSpace(p)).Select(Path.GetFullPath).ToList();
+
+        bool multipleRoots = sourceList.Count > 1;
+
+        foreach (var root in sourceList)
+        {
+            if (File.Exists(root))
+            {
+                string entryName = Path.GetFileName(root);
+                result.Add((root, entryName));
+            }
+            else if (Directory.Exists(root))
+            {
+                var dirInfo = new DirectoryInfo(root);
+                string rootPrefix = multipleRoots ? dirInfo.Name : string.Empty;
+
+                var options = new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint
+                };
+
+                foreach (var file in Directory.EnumerateFiles(root, "*", options))
+                {
+                    string relativePath = Path.GetRelativePath(root, file);
+                    string entryPath = string.IsNullOrEmpty(rootPrefix)
+                        ? relativePath
+                        : Path.Combine(rootPrefix, relativePath);
+
+                    result.Add((file, entryPath));
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private static readonly HashSet<char> CrossPlatformInvalidFileNameChars = new(
+        Path.GetInvalidFileNameChars()
+            .Concat(new[] { '\"', '<', '>', '|', ':', '*', '?', '\\', '/' }));
+
+    private static string SanitizeFileName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return "Backup";
+
+        var sb = new StringBuilder(name.Length);
+
+        foreach (char c in name)
+        {
+            sb.Append(CrossPlatformInvalidFileNameChars.Contains(c) || char.IsControl(c) ? '_' : c);
+        }
+
+        string sanitized = sb.ToString().Trim();
+        return string.IsNullOrEmpty(sanitized) ? "Backup" : sanitized;
+    }
+
+    private static string GetUniqueFilePath(string directory, string preferredFileName)
+    {
+        string candidate = Path.Combine(directory, preferredFileName);
+        if (!File.Exists(candidate))
+            return candidate;
+
+        string baseName = Path.GetFileNameWithoutExtension(preferredFileName);
+        string extension = Path.GetExtension(preferredFileName);
+        int counter = 1;
+
+        while (File.Exists(candidate))
+        {
+            candidate = Path.Combine(directory, $"{baseName}_{counter}{extension}");
+            counter++;
+        }
+
+        return candidate;
+    }
+
+    private static string DisambiguateEntry(string entry, HashSet<string> existing)
+    {
+        string dir = Path.GetDirectoryName(entry) ?? string.Empty;
+        string nameWithoutExt = Path.GetFileNameWithoutExtension(entry);
+        string ext = Path.GetExtension(entry);
+
+        int counter = 1;
+        while (true)
+        {
+            string candidateName = $"{nameWithoutExt}_{counter}{ext}";
+            string candidate = string.IsNullOrEmpty(dir)
+                ? candidateName
+                : $"{dir}/{candidateName}";
+
+            if (!existing.Contains(candidate))
+            {
+                return candidate;
+            }
+            counter++;
+        }
+    }
+
+    private static void SafeDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Ignore error during cleanup
+        }
+    }
+}

@@ -1,0 +1,4 @@
+<Project>
+  <!-- Override AvaloniaStats target to prevent telemetry write errors in sandboxed/offline environments -->
+  <Target Name="AvaloniaStats" />
+</Project>
