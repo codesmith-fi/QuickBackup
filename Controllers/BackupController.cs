@@ -55,6 +55,11 @@ public sealed class BackupController : IBackupController
 
     public Task<BackupResult> TriggerBackupAsync(string profileId, CancellationToken cancellationToken = default)
     {
+        return TriggerBackupAsync(profileId, null, cancellationToken);
+    }
+
+    public Task<BackupResult> TriggerBackupAsync(string profileId, string? customLabel, CancellationToken cancellationToken = default)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
 
         var profile = _profileController.GetProfileById(profileId);
@@ -63,10 +68,15 @@ public sealed class BackupController : IBackupController
             return Task.FromResult(BackupResult.Failed($"Profile with ID '{profileId}' not found."));
         }
 
-        return TriggerBackupAsync(profile, cancellationToken);
+        return TriggerBackupAsync(profile, customLabel, cancellationToken);
     }
 
-    public async Task<BackupResult> TriggerBackupAsync(BackupProfile profile, CancellationToken cancellationToken = default)
+    public Task<BackupResult> TriggerBackupAsync(BackupProfile profile, CancellationToken cancellationToken = default)
+    {
+        return TriggerBackupAsync(profile, null, cancellationToken);
+    }
+
+    public async Task<BackupResult> TriggerBackupAsync(BackupProfile profile, string? customLabel, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
@@ -136,6 +146,7 @@ public sealed class BackupController : IBackupController
                 profile.DestinationPath,
                 profile.Name,
                 profile.SourcePaths,
+                customLabel,
                 progressRelay,
                 linkedCts.Token).ConfigureAwait(false);
 
@@ -300,6 +311,34 @@ public sealed class BackupController : IBackupController
         {
             _archiveEngine.OpenFolderInExplorer(profile.DestinationPath);
         }
+    }
+
+    public bool DeleteSnapshot(string profileId, string snapshotFullPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(snapshotFullPath);
+
+        var profile = _profileController.GetProfileById(profileId);
+        if (profile == null)
+        {
+            return false;
+        }
+
+        return _archiveEngine.DeleteSnapshot(snapshotFullPath);
+    }
+
+    public string? RenameSnapshot(string profileId, string snapshotFullPath, string? newLabel)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(snapshotFullPath);
+
+        var profile = _profileController.GetProfileById(profileId);
+        if (profile == null)
+        {
+            return null;
+        }
+
+        return _archiveEngine.RenameSnapshot(snapshotFullPath, profile.Name, newLabel);
     }
 
     private async void OnSchedulerProfileDue(object? sender, ProfileDueEventArgs e)

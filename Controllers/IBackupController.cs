@@ -63,7 +63,9 @@ public interface IBackupController : IDisposable
     event EventHandler<BackupCompletedEventArgs>? BackupCompleted;
 
     Task<BackupResult> TriggerBackupAsync(string profileId, CancellationToken cancellationToken = default);
+    Task<BackupResult> TriggerBackupAsync(string profileId, string? customLabel, CancellationToken cancellationToken = default);
     Task<BackupResult> TriggerBackupAsync(BackupProfile profile, CancellationToken cancellationToken = default);
+    Task<BackupResult> TriggerBackupAsync(BackupProfile profile, string? customLabel, CancellationToken cancellationToken = default);
 
     bool CancelBackup(string profileId);
     void CancelAllBackups();
@@ -75,4 +77,6 @@ public interface IBackupController : IDisposable
 
     Task<System.Collections.Generic.IReadOnlyList<SnapshotItem>> GetSnapshotsAsync(string profileId, CancellationToken cancellationToken = default);
     void OpenDestinationFolder(string profileId);
+    bool DeleteSnapshot(string profileId, string snapshotFullPath);
+    string? RenameSnapshot(string profileId, string snapshotFullPath, string? newLabel);
 }

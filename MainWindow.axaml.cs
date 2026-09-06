@@ -243,6 +243,85 @@ public partial class MainWindow : Window
         });
     }
 
+    private async void OnRenameSnapshotItemClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button button && button.DataContext is SnapshotItem snapshot)
+        {
+            if (_selectedProfile == null)
+                return;
+
+            string? newLabel = await TextInputDialog.ShowAsync(
+                this,
+                "Rename Snapshot",
+                "Snapshot Label (Optional):",
+                snapshot.Label,
+                "Save",
+                "Cancel");
+
+            if (newLabel == null)
+            {
+                // Cancelled by user
+                return;
+            }
+
+            try
+            {
+                string? newPath = _backupController.RenameSnapshot(_selectedProfile.Id, snapshot.FullPath, newLabel);
+                if (newPath != null)
+                {
+                    StatusLabel.Text = $"Renamed snapshot to: {Path.GetFileName(newPath)}";
+                }
+                else
+                {
+                    StatusLabel.Text = $"Failed to rename snapshot '{snapshot.FileName}'.";
+                }
+
+                await LoadSnapshotsForSelectedProfileAsync();
+            }
+            catch (Exception ex)
+            {
+                StatusLabel.Text = $"Failed to rename snapshot: {ex.Message}";
+            }
+        }
+    }
+
+    private async void OnDeleteSnapshotItemClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button button && button.DataContext is SnapshotItem snapshot)
+        {
+            if (_selectedProfile == null)
+                return;
+
+            bool confirm = await ConfirmDialog.ShowAsync(
+                this,
+                "Delete Snapshot",
+                $"Are you sure you want to delete this backup snapshot?\n\nFile: {snapshot.FileName}\n\nThis action cannot be undone.",
+                "Delete",
+                "Cancel");
+
+            if (confirm)
+            {
+                try
+                {
+                    bool deleted = _backupController.DeleteSnapshot(_selectedProfile.Id, snapshot.FullPath);
+                    if (deleted)
+                    {
+                        StatusLabel.Text = $"Deleted snapshot: {snapshot.FileName}";
+                    }
+                    else
+                    {
+                        StatusLabel.Text = $"Snapshot file was not found: {snapshot.FileName}";
+                    }
+                    await LoadSnapshotsForSelectedProfileAsync();
+                }
+                catch (Exception ex)
+                {
+                    StatusLabel.Text = $"Failed to delete snapshot: {ex.Message}";
+                }
+            }
+        }
+    }
+
     private void OnAddProfileClicked(object? sender, RoutedEventArgs e)
     {
         _isCreatingNewProfile = true;
@@ -405,7 +484,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnBackupNowClicked(object? sender, RoutedEventArgs e)
+    private async void OnBackupNowClicked(object? sender, RoutedEventArgs e)
     {
         if (_selectedProfile == null || _isCreatingNewProfile)
         {
@@ -419,6 +498,13 @@ public partial class MainWindow : Window
             return;
         }
 
+        string? label = await BackupNameDialog.ShowAsync(this);
+        if (label == null)
+        {
+            // User cancelled the prompt dialog
+            return;
+        }
+
         string profileId = _selectedProfile.Id;
         _activeRunningProfileId = profileId;
         CancelBackupButton.IsVisible = true;
@@ -429,7 +515,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                await _backupController.TriggerBackupAsync(profileId);
+                await _backupController.TriggerBackupAsync(profileId, label);
             }
             catch (Exception ex)
             {

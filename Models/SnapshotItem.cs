@@ -11,7 +11,9 @@ public sealed class SnapshotItem
     public string FullPath { get; init; } = string.Empty;
     public DateTime TimestampUtc { get; init; }
     public long FileSizeBytes { get; init; }
+    public string? Label { get; init; }
 
+    public bool HasLabel => !string.IsNullOrWhiteSpace(Label);
     public string FormattedSize => FormatSize(FileSizeBytes);
     public string FormattedTimestamp => TimestampUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
 

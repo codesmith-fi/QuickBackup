@@ -59,6 +59,9 @@ public static class EngineTestRunner
         await RunTest("SchedulerService Periodic Trigger and Lifecycle", TestSchedulerServiceLifecycle);
         await RunTest("BackupController Orchestration, Zero-Write Idle, and Cancellation", TestBackupControllerOrchestration);
         await RunTest("Snapshot Inspection and Size Formatting", TestSnapshotInspectionAndFormatting);
+        await RunTest("Snapshot Deletion Safety and Orchestration", TestSnapshotDeletion);
+        await RunTest("Custom Snapshot Labels and Discovery", TestCustomSnapshotLabels);
+        await RunTest("Snapshot Renaming and Label Updates", TestSnapshotRenaming);
 
         Console.WriteLine("==================================================");
         Console.WriteLine($"Results: {passed} passed, {failed} failed.");
@@ -680,6 +683,253 @@ public static class EngineTestRunner
             // Test non-existent destination returns empty list
             var empty = engine.GetSnapshots(Path.Combine(tempDir, "non_existent"), "GameSaves");
             Assert(empty.Count == 0, "Non-existent destination should return 0 snapshots");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static async Task TestSnapshotDeletion()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "qb_test_snapshot_del_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string storageFile = Path.Combine(tempDir, "profiles.json");
+            var profileStorage = new ProfileStorageService(storageFile);
+            var profileController = new ProfileController(profileStorage);
+            await profileController.InitializeAsync();
+
+            string destDir = Path.Combine(tempDir, "backups");
+            Directory.CreateDirectory(destDir);
+
+            var profile = await profileController.CreateProfileAsync("DelTestProfile", destDir, 10, new[] { tempDir });
+            var archiveEngine = new ArchiveEngine();
+            using var scheduler = new SchedulerService(TimeSpan.FromSeconds(60));
+            using var backupController = new BackupController(profileController, new DiffEngine(), archiveEngine, scheduler);
+
+            string snap1 = Path.Combine(destDir, "DelTestProfile_2026-09-06_01-00-00.zip");
+            string snap2 = Path.Combine(destDir, "DelTestProfile_2026-09-06_02-00-00.zip");
+            string nonZip = Path.Combine(destDir, "DelTestProfile_readme.txt");
+
+            await File.WriteAllBytesAsync(snap1, new byte[1024]);
+            await File.WriteAllBytesAsync(snap2, new byte[2048]);
+            await File.WriteAllTextAsync(nonZip, "important file do not delete");
+
+            // 1. Safety test: non-zip file deletion returns false and file is preserved
+            bool nonZipDeleted = archiveEngine.DeleteSnapshot(nonZip);
+            Assert(!nonZipDeleted, "DeleteSnapshot should return false for non-zip files");
+            Assert(File.Exists(nonZip), "Non-zip file should not be deleted");
+
+            // 2. Safety test: non-existent file returns false
+            bool missingDeleted = archiveEngine.DeleteSnapshot(Path.Combine(destDir, "DelTestProfile_2026-09-06_99-99-99.zip"));
+            Assert(!missingDeleted, "DeleteSnapshot should return false for non-existent files");
+
+            // 3. Safety test: null/empty/whitespace returns false
+            Assert(!archiveEngine.DeleteSnapshot(""), "DeleteSnapshot should return false for empty path");
+            Assert(!archiveEngine.DeleteSnapshot("   "), "DeleteSnapshot should return false for whitespace path");
+
+            // 4. ArchiveEngine direct deletion
+            bool snap1Deleted = archiveEngine.DeleteSnapshot(snap1);
+            Assert(snap1Deleted, "DeleteSnapshot should return true for existing zip file");
+            Assert(!File.Exists(snap1), "Deleted snapshot file should no longer exist on disk");
+
+            // Deleting already deleted file should return false
+            bool snap1ReDeleted = archiveEngine.DeleteSnapshot(snap1);
+            Assert(!snap1ReDeleted, "DeleteSnapshot should return false when file is already deleted");
+
+            // 5. BackupController orchestration deletion
+            // Invalid profile returns false
+            bool invalidProfileResult = backupController.DeleteSnapshot("invalid-id", snap2);
+            Assert(!invalidProfileResult, "BackupController.DeleteSnapshot should return false for invalid profile ID");
+            Assert(File.Exists(snap2), "Snapshot should not be deleted if profile ID was invalid");
+
+            // Valid profile deletion
+            bool validProfileResult = backupController.DeleteSnapshot(profile.Id, snap2);
+            Assert(validProfileResult, "BackupController.DeleteSnapshot should return true for valid profile and snapshot");
+            Assert(!File.Exists(snap2), "Snapshot file should be deleted via BackupController");
+
+            // Check snapshots list is now empty
+            var remainingSnapshots = await backupController.GetSnapshotsAsync(profile.Id);
+            Assert(remainingSnapshots.Count == 0, "All snapshots should be removed");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static async Task TestCustomSnapshotLabels()
+    {
+        var engine = new ArchiveEngine();
+
+        // 1. Test SanitizeLabel
+        Assert(engine.SanitizeLabel(null) == "", "SanitizeLabel(null) should be empty");
+        Assert(engine.SanitizeLabel("") == "", "SanitizeLabel('') should be empty");
+        Assert(engine.SanitizeLabel("   ") == "", "SanitizeLabel('   ') should be empty");
+        Assert(engine.SanitizeLabel("Before Boss Fight") == "Before_Boss_Fight", "SanitizeLabel should replace spaces with underscores");
+        Assert(engine.SanitizeLabel("  Clean / State * ") == "Clean_State", "SanitizeLabel should remove illegal characters");
+        Assert(engine.SanitizeLabel("____Test___Label____") == "Test_Label", "SanitizeLabel should collapse and trim underscores");
+
+        // 2. Test CreateArchiveAsync with and without label
+        string tempDir = Path.Combine(Path.GetTempPath(), "qb_test_labels_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(tempDir, "sources");
+        string dstDir = Path.Combine(tempDir, "backups");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(dstDir);
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(srcDir, "data.txt"), "game data 123");
+
+            // Create archive with label
+            string labelledZip = await engine.CreateArchiveAsync(dstDir, "MyRPG", new[] { srcDir }, "Before Boss");
+            Assert(File.Exists(labelledZip), "Labelled zip file should exist");
+            string labelledName = Path.GetFileName(labelledZip);
+            Assert(Regex.IsMatch(labelledName, @"^MyRPG_Before_Boss_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.zip$"),
+                $"Labelled zip name mismatch: {labelledName}");
+
+            // Small delay to ensure distinct timestamp if necessary
+            await Task.Delay(1100);
+
+            // Create archive without label
+            string standardZip = await engine.CreateArchiveAsync(dstDir, "MyRPG", new[] { srcDir }, "");
+            Assert(File.Exists(standardZip), "Standard zip file should exist");
+            string standardName = Path.GetFileName(standardZip);
+            Assert(Regex.IsMatch(standardName, @"^MyRPG_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.zip$"),
+                $"Standard zip name mismatch: {standardName}");
+
+            // 3. Test GetSnapshots discovery and label extraction
+            var snapshots = engine.GetSnapshots(dstDir, "MyRPG");
+            Assert(snapshots.Count == 2, $"Expected 2 snapshots, got {snapshots.Count}");
+
+            var labelledSnapshot = snapshots.FirstOrDefault(s => s.FileName == labelledName);
+            Assert(labelledSnapshot != null, "Labelled snapshot should be in results");
+            Assert(labelledSnapshot.Label == "Before_Boss", $"Expected label 'Before_Boss', got '{labelledSnapshot.Label}'");
+            Assert(labelledSnapshot.HasLabel, "HasLabel should be true for labelled snapshot");
+
+            var standardSnapshot = snapshots.FirstOrDefault(s => s.FileName == standardName);
+            Assert(standardSnapshot != null, "Standard snapshot should be in results");
+            Assert(standardSnapshot.Label == null, $"Expected null label, got '{standardSnapshot.Label}'");
+            Assert(!standardSnapshot.HasLabel, "HasLabel should be false for standard snapshot");
+
+            // 4. Test BackupController integration with custom label
+            string storageFile = Path.Combine(tempDir, "profiles.json");
+            var profileStorage = new ProfileStorageService(storageFile);
+            var profileCtrl = new ProfileController(profileStorage);
+            await profileCtrl.InitializeAsync();
+
+            var profile = await profileCtrl.CreateProfileAsync("ControllerRPG", dstDir, 10, new[] { srcDir });
+            using var scheduler = new SchedulerService(TimeSpan.FromSeconds(60));
+            using var backupCtrl = new BackupController(profileCtrl, new DiffEngine(), engine, scheduler);
+
+            var backupResult = await backupCtrl.TriggerBackupAsync(profile.Id, "Boss Fight");
+            Assert(backupResult.Success, "Backup with label should succeed");
+            Assert(backupResult.ArchivePath != null, "Archive path should not be null");
+            string ctrlArchiveName = Path.GetFileName(backupResult.ArchivePath);
+            Assert(Regex.IsMatch(ctrlArchiveName, @"^ControllerRPG_Boss_Fight_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.zip$"),
+                $"Controller archive name mismatch: {ctrlArchiveName}");
+
+            var ctrlSnapshots = await backupCtrl.GetSnapshotsAsync(profile.Id);
+            Assert(ctrlSnapshots.Count == 1, "Controller should find 1 snapshot");
+            Assert(ctrlSnapshots[0].Label == "Boss_Fight", $"Controller snapshot label mismatch: {ctrlSnapshots[0].Label}");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static async Task TestSnapshotRenaming()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "qb_test_rename_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(tempDir, "sources");
+        string dstDir = Path.Combine(tempDir, "backups");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(dstDir);
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(srcDir, "save.dat"), "12345");
+
+            string storageFile = Path.Combine(tempDir, "profiles.json");
+            var profileStorage = new ProfileStorageService(storageFile);
+            var profileCtrl = new ProfileController(profileStorage);
+            await profileCtrl.InitializeAsync();
+
+            var profile = await profileCtrl.CreateProfileAsync("RenameProfile", dstDir, 10, new[] { srcDir });
+            var engine = new ArchiveEngine();
+            using var scheduler = new SchedulerService(TimeSpan.FromSeconds(60));
+            using var backupCtrl = new BackupController(profileCtrl, new DiffEngine(), engine, scheduler);
+
+            // Create initial unlabelled archive
+            string initialZip = await engine.CreateArchiveAsync(dstDir, "RenameProfile", new[] { srcDir }, "");
+            Assert(File.Exists(initialZip), "Initial zip should exist");
+            string initialName = Path.GetFileName(initialZip);
+
+            // Extract the timestamp to assert it is preserved
+            var matchInitial = Regex.Match(initialName, @"^RenameProfile_(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.zip$");
+            Assert(matchInitial.Success, "Initial zip should match unlabelled pattern");
+            string originalTimestamp = matchInitial.Groups[1].Value;
+
+            // 1. Rename unlabelled -> labelled: "Before Boss"
+            string? renamed1 = engine.RenameSnapshot(initialZip, "RenameProfile", "Before Boss");
+            Assert(renamed1 != null, "RenameSnapshot should return new path");
+            Assert(File.Exists(renamed1), "Renamed file should exist on disk");
+            Assert(!File.Exists(initialZip), "Old file should not exist on disk");
+            string name1 = Path.GetFileName(renamed1);
+            Assert(name1 == $"RenameProfile_Before_Boss_{originalTimestamp}.zip",
+                $"Expected 'RenameProfile_Before_Boss_{originalTimestamp}.zip', got '{name1}'");
+
+            // 2. Rename labelled -> different label: "Clean State"
+            string? renamed2 = engine.RenameSnapshot(renamed1, "RenameProfile", "Clean State");
+            Assert(renamed2 != null, "RenameSnapshot should return new path");
+            Assert(File.Exists(renamed2), "Second renamed file should exist");
+            Assert(!File.Exists(renamed1), "Previous file should not exist");
+            string name2 = Path.GetFileName(renamed2);
+            Assert(name2 == $"RenameProfile_Clean_State_{originalTimestamp}.zip",
+                $"Expected 'RenameProfile_Clean_State_{originalTimestamp}.zip', got '{name2}'");
+
+            // 3. Rename labelled -> clear label: ""
+            string? renamed3 = engine.RenameSnapshot(renamed2, "RenameProfile", "");
+            Assert(renamed3 != null, "Clearing label should succeed");
+            Assert(File.Exists(renamed3), "Unlabelled file should exist");
+            Assert(!File.Exists(renamed2), "Labelled file should no longer exist");
+            string name3 = Path.GetFileName(renamed3);
+            Assert(name3 == $"RenameProfile_{originalTimestamp}.zip",
+                $"Expected 'RenameProfile_{originalTimestamp}.zip', got '{name3}'");
+
+            // 4. Renaming to identical target returns same path without error
+            string? samePath = engine.RenameSnapshot(renamed3, "RenameProfile", "");
+            Assert(samePath == renamed3, "Renaming with identical name should return current path");
+
+            // 5. Rename via BackupController
+            string? ctrlRenamed = backupCtrl.RenameSnapshot(profile.Id, renamed3, "Final Boss");
+            Assert(ctrlRenamed != null, "BackupController.RenameSnapshot should succeed");
+            Assert(File.Exists(ctrlRenamed), "Controller renamed file should exist");
+
+            var snapshots = await backupCtrl.GetSnapshotsAsync(profile.Id);
+            Assert(snapshots.Count == 1, "Should have 1 snapshot");
+            Assert(snapshots[0].Label == "Final_Boss", $"Expected label 'Final_Boss', got '{snapshots[0].Label}'");
+            Assert(snapshots[0].HasLabel, "HasLabel should be true");
+
+            // 6. Safety checks:
+            // Non-existent file
+            Assert(engine.RenameSnapshot(Path.Combine(dstDir, "missing.zip"), "RenameProfile", "Test") == null,
+                "Non-existent file should return null");
+            // Non-zip file
+            string txtFile = Path.Combine(dstDir, "test.txt");
+            await File.WriteAllTextAsync(txtFile, "hello");
+            Assert(engine.RenameSnapshot(txtFile, "RenameProfile", "Test") == null,
+                "Non-zip file should return null");
+            // Profile mismatch
+            Assert(engine.RenameSnapshot(ctrlRenamed, "WrongProfile", "Test") == null,
+                "Profile name mismatch should return null");
+            // Invalid profileId in controller
+            Assert(backupCtrl.RenameSnapshot("invalid-id", ctrlRenamed, "Test") == null,
+                "Invalid profile ID in controller should return null");
         }
         finally
         {

@@ -26,19 +26,40 @@ public sealed class ArchiveEngine : IArchiveEngine
         IProgress<BackupProgressInfo>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        return CreateBackupAsync(profile, null, progress, cancellationToken);
+    }
+
+    public Task<string> CreateBackupAsync(
+        BackupProfile profile,
+        string? customLabel,
+        IProgress<BackupProgressInfo>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
         ArgumentNullException.ThrowIfNull(profile);
         return CreateArchiveAsync(
             profile.DestinationPath,
             profile.Name,
             profile.SourcePaths,
+            customLabel,
             progress,
             cancellationToken);
+    }
+
+    public Task<string> CreateArchiveAsync(
+        string destinationDirectory,
+        string profileName,
+        IEnumerable<string> sourcePaths,
+        IProgress<BackupProgressInfo>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        return CreateArchiveAsync(destinationDirectory, profileName, sourcePaths, null, progress, cancellationToken);
     }
 
     public async Task<string> CreateArchiveAsync(
         string destinationDirectory,
         string profileName,
         IEnumerable<string> sourcePaths,
+        string? customLabel,
         IProgress<BackupProgressInfo>? progress = null,
         CancellationToken cancellationToken = default)
     {
@@ -49,8 +70,13 @@ public sealed class ArchiveEngine : IArchiveEngine
         Directory.CreateDirectory(targetDir);
 
         string sanitizedProfileName = SanitizeFileName(profileName);
+        string sanitizedLabel = SanitizeLabelInternal(customLabel);
         string timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
-        string zipFileName = $"{sanitizedProfileName}_{timestamp}.zip";
+
+        string zipFileName = string.IsNullOrEmpty(sanitizedLabel)
+            ? $"{sanitizedProfileName}_{timestamp}.zip"
+            : $"{sanitizedProfileName}_{sanitizedLabel}_{timestamp}.zip";
+
         string finalZipPath = GetUniqueFilePath(targetDir, zipFileName);
         string tempZipPath = finalZipPath + ".tmp";
 
@@ -349,6 +375,34 @@ public sealed class ArchiveEngine : IArchiveEngine
         }
     }
 
+    public string SanitizeLabel(string? label) => SanitizeLabelInternal(label);
+
+    public static string SanitizeLabelInternal(string? label)
+    {
+        if (string.IsNullOrWhiteSpace(label))
+            return string.Empty;
+
+        var sb = new StringBuilder(label.Length);
+
+        foreach (char c in label)
+        {
+            if (char.IsWhiteSpace(c))
+            {
+                sb.Append('_');
+            }
+            else if (CrossPlatformInvalidFileNameChars.Contains(c) || char.IsControl(c))
+            {
+                sb.Append('_');
+            }
+            else
+            {
+                sb.Append(c);
+            }
+        }
+
+        return Regex.Replace(sb.ToString(), "_+", "_").Trim('_');
+    }
+
     public IReadOnlyList<SnapshotItem> GetSnapshots(string destinationDirectory, string profileName)
     {
         if (string.IsNullOrWhiteSpace(destinationDirectory) || !Directory.Exists(destinationDirectory))
@@ -358,7 +412,7 @@ public sealed class ArchiveEngine : IArchiveEngine
 
         string sanitizedName = SanitizeFileName(profileName);
         string escapedName = Regex.Escape(sanitizedName);
-        var regex = new Regex($"^{escapedName}_(\\d{{4}}-\\d{{2}}-\\d{{2}}_\\d{{2}}-\\d{{2}}-\\d{{2}})(?:_\\d+)?\\.zip$", RegexOptions.IgnoreCase);
+        var regex = new Regex($"^{escapedName}(?:_(?<label>.+?))?_(?<timestamp>\\d{{4}}-\\d{{2}}-\\d{{2}}_\\d{{2}}-\\d{{2}}-\\d{{2}})(?:_\\d+)?\\.zip$", RegexOptions.IgnoreCase);
 
         var results = new List<SnapshotItem>();
         var dirInfo = new DirectoryInfo(destinationDirectory);
@@ -370,7 +424,7 @@ public sealed class ArchiveEngine : IArchiveEngine
                 var match = regex.Match(fi.Name);
                 if (match.Success)
                 {
-                    string timestampStr = match.Groups[1].Value;
+                    string timestampStr = match.Groups["timestamp"].Value;
                     DateTime timestampUtc;
                     if (DateTime.TryParseExact(timestampStr, "yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var localDt))
                     {
@@ -381,12 +435,17 @@ public sealed class ArchiveEngine : IArchiveEngine
                         timestampUtc = fi.LastWriteTimeUtc;
                     }
 
+                    string? label = match.Groups["label"].Success && !string.IsNullOrWhiteSpace(match.Groups["label"].Value)
+                        ? match.Groups["label"].Value
+                        : null;
+
                     results.Add(new SnapshotItem
                     {
                         FileName = fi.Name,
                         FullPath = fi.FullName,
                         TimestampUtc = timestampUtc,
-                        FileSizeBytes = fi.Length
+                        FileSizeBytes = fi.Length,
+                        Label = label
                     });
                 }
             }
@@ -445,6 +504,79 @@ public sealed class ArchiveEngine : IArchiveEngine
         catch
         {
             // Ignore errors opening external explorer
+        }
+    }
+
+    public bool DeleteSnapshot(string snapshotFullPath)
+    {
+        if (string.IsNullOrWhiteSpace(snapshotFullPath))
+            return false;
+
+        string normalizedPath = Path.GetFullPath(snapshotFullPath);
+
+        if (!normalizedPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (!File.Exists(normalizedPath))
+            return false;
+
+        try
+        {
+            File.Delete(normalizedPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException($"Could not delete snapshot file '{Path.GetFileName(normalizedPath)}': {ex.Message}", ex);
+        }
+    }
+
+    public string? RenameSnapshot(string snapshotFullPath, string profileName, string? newLabel)
+    {
+        if (string.IsNullOrWhiteSpace(snapshotFullPath) || string.IsNullOrWhiteSpace(profileName))
+            return null;
+
+        string normalizedPath = Path.GetFullPath(snapshotFullPath);
+
+        if (!normalizedPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        if (!File.Exists(normalizedPath))
+            return null;
+
+        string directory = Path.GetDirectoryName(normalizedPath) ?? string.Empty;
+        string currentFileName = Path.GetFileName(normalizedPath);
+
+        string sanitizedProfileName = SanitizeFileName(profileName);
+        string escapedName = Regex.Escape(sanitizedProfileName);
+        var regex = new Regex($"^{escapedName}(?:_(?<label>.+?))?_(?<timestamp>\\d{{4}}-\\d{{2}}-\\d{{2}}_\\d{{2}}-\\d{{2}}-\\d{{2}})(?:_\\d+)?\\.zip$", RegexOptions.IgnoreCase);
+
+        var match = regex.Match(currentFileName);
+        if (!match.Success)
+            return null;
+
+        string timestamp = match.Groups["timestamp"].Value;
+        string sanitizedLabel = SanitizeLabelInternal(newLabel);
+
+        string targetFileName = string.IsNullOrEmpty(sanitizedLabel)
+            ? $"{sanitizedProfileName}_{timestamp}.zip"
+            : $"{sanitizedProfileName}_{sanitizedLabel}_{timestamp}.zip";
+
+        if (string.Equals(currentFileName, targetFileName, StringComparison.OrdinalIgnoreCase))
+        {
+            return normalizedPath;
+        }
+
+        string targetFullPath = GetUniqueFilePath(directory, targetFileName);
+
+        try
+        {
+            File.Move(normalizedPath, targetFullPath);
+            return targetFullPath;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException($"Could not rename snapshot file '{currentFileName}': {ex.Message}", ex);
         }
     }
 }
