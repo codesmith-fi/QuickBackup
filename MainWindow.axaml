@@ -85,7 +85,7 @@
                        Fill="{DynamicResource SystemControlBackgroundBaseLowBrush}"
                        Width="1" />
 
-            <!-- Right Pane: Profile Editor -->
+            <!-- Right Pane: Profile Editor & Snapshots -->
             <Grid Grid.Column="2" Background="{DynamicResource SystemControlBackgroundChromeMediumLowBrush}">
                 <!-- Empty State -->
                 <TextBlock Name="EmptyStateTextBlock"
@@ -96,110 +96,186 @@
                            Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
                            IsVisible="False" />
 
-                <!-- Editor Form -->
-                <ScrollViewer Name="EditorScrollViewer" Padding="24">
-                    <StackPanel Spacing="20">
-                        <!-- Editor Header -->
-                        <Grid ColumnDefinitions="*,Auto,Auto">
-                            <TextBlock Text="Profile Configuration"
-                                       FontSize="19"
-                                       FontWeight="SemiBold"
-                                       VerticalAlignment="Center" />
-                            <Button Name="SaveProfileButton"
-                                    Grid.Column="1"
-                                    Content="Save Profile"
-                                    Margin="0,0,8,0"
-                                    Padding="14,6" />
-                            <Button Name="BackupNowButton"
-                                    Grid.Column="2"
-                                    Content="⚡ Backup Now"
-                                    Classes="accent"
-                                    Padding="14,6" />
-                        </Grid>
+                <!-- Profile TabControl -->
+                <TabControl Name="ProfileTabControl">
+                    <!-- Tab 1: Configuration -->
+                    <TabItem Header="Configuration">
+                        <ScrollViewer Name="EditorScrollViewer" Padding="24">
+                            <StackPanel Spacing="20">
+                                <!-- Editor Header -->
+                                <Grid ColumnDefinitions="*,Auto,Auto">
+                                    <TextBlock Text="Profile Configuration"
+                                               FontSize="19"
+                                               FontWeight="SemiBold"
+                                               VerticalAlignment="Center" />
+                                    <Button Name="SaveProfileButton"
+                                            Grid.Column="1"
+                                            Content="Save Profile"
+                                            Margin="0,0,8,0"
+                                            Padding="14,6" />
+                                    <Button Name="BackupNowButton"
+                                            Grid.Column="2"
+                                            Content="⚡ Backup Now"
+                                            Classes="accent"
+                                            Padding="14,6" />
+                                </Grid>
 
-                        <!-- Profile Name -->
-                        <StackPanel Spacing="6">
-                            <TextBlock Text="Profile Name" FontWeight="Medium" />
-                            <TextBox Name="ProfileNameTextBox" PlaceholderText="e.g. Work Documents or Game Saves" />
-                        </StackPanel>
-
-                        <!-- Enabled & Interval -->
-                        <Grid ColumnDefinitions="*,*">
-                            <StackPanel Grid.Column="0" Spacing="6" Margin="0,0,12,0">
-                                <TextBlock Text="Automatic Scheduler" FontWeight="Medium" />
-                                <ToggleSwitch Name="ProfileEnabledSwitch"
-                                              OnContent="Enabled"
-                                              OffContent="Disabled" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Spacing="6">
-                                <TextBlock Text="Backup Interval (Minutes)" FontWeight="Medium" />
-                                <NumericUpDown Name="IntervalNumericUpDown"
-                                               Minimum="1"
-                                               Maximum="10080"
-                                               FormatString="0"
-                                               Value="15" />
-                            </StackPanel>
-                        </Grid>
-
-                        <!-- Destination Path -->
-                        <StackPanel Spacing="6">
-                            <TextBlock Text="Destination Path (Compressed .zip Archives)" FontWeight="Medium" />
-                            <Grid ColumnDefinitions="*,Auto">
-                                <TextBox Name="DestinationPathTextBox"
-                                         Grid.Column="0"
-                                         PlaceholderText="Folder path where backup zip archives will be saved" />
-                                <Button Name="BrowseDestinationButton"
-                                        Grid.Column="1"
-                                        Content="Browse..."
-                                        Margin="8,0,0,0" />
-                            </Grid>
-                        </StackPanel>
-
-                        <!-- Source Items -->
-                        <StackPanel Spacing="6">
-                            <Grid ColumnDefinitions="*,Auto">
-                                <TextBlock Text="Source Items (Directories &amp; Files to Back Up)"
-                                           FontWeight="Medium"
-                                           VerticalAlignment="Center" />
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
-                                    <Button Name="AddSourceFolderButton" Content="+ Add Folder" />
-                                    <Button Name="AddSourceFileButton" Content="+ Add File" />
-                                    <Button Name="RemoveSourceButton" Content="- Remove" />
+                                <!-- Profile Name -->
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Profile Name" FontWeight="Medium" />
+                                    <TextBox Name="ProfileNameTextBox" PlaceholderText="e.g. Work Documents or Game Saves" />
                                 </StackPanel>
-                            </Grid>
 
-                            <ListBox Name="SourcePathsListBox"
-                                     Height="140"
-                                     BorderThickness="1"
-                                     BorderBrush="{DynamicResource SystemControlBackgroundBaseLowBrush}"
-                                     CornerRadius="4" />
-                        </StackPanel>
+                                <!-- Enabled & Interval -->
+                                <Grid ColumnDefinitions="*,*">
+                                    <StackPanel Grid.Column="0" Spacing="6" Margin="0,0,12,0">
+                                        <TextBlock Text="Automatic Scheduler" FontWeight="Medium" />
+                                        <ToggleSwitch Name="ProfileEnabledSwitch"
+                                                      OnContent="Enabled"
+                                                      OffContent="Disabled" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="6">
+                                        <TextBlock Text="Backup Interval (Minutes)" FontWeight="Medium" />
+                                        <NumericUpDown Name="IntervalNumericUpDown"
+                                                       Minimum="1"
+                                                       Maximum="10080"
+                                                       FormatString="0"
+                                                       Value="15" />
+                                    </StackPanel>
+                                </Grid>
 
-                        <!-- Status & Stats Card -->
-                        <Border Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
-                                CornerRadius="8"
-                                Padding="16">
-                            <Grid ColumnDefinitions="*,*">
+                                <!-- Destination Path -->
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Destination Path (Compressed .zip Archives)" FontWeight="Medium" />
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBox Name="DestinationPathTextBox"
+                                                 Grid.Column="0"
+                                                 PlaceholderText="Folder path where backup zip archives will be saved" />
+                                        <Button Name="BrowseDestinationButton"
+                                                Grid.Column="1"
+                                                Content="Browse..."
+                                                Margin="8,0,0,0" />
+                                    </Grid>
+                                </StackPanel>
+
+                                <!-- Source Items -->
+                                <StackPanel Spacing="6">
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Source Items (Directories &amp; Files to Back Up)"
+                                                   FontWeight="Medium"
+                                                   VerticalAlignment="Center" />
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                            <Button Name="AddSourceFolderButton" Content="+ Add Folder" />
+                                            <Button Name="AddSourceFileButton" Content="+ Add File" />
+                                            <Button Name="RemoveSourceButton" Content="- Remove" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <ListBox Name="SourcePathsListBox"
+                                             Height="140"
+                                             BorderThickness="1"
+                                             BorderBrush="{DynamicResource SystemControlBackgroundBaseLowBrush}"
+                                             CornerRadius="4" />
+                                </StackPanel>
+
+                                <!-- Status & Stats Card -->
+                                <Border Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
+                                        CornerRadius="8"
+                                        Padding="16">
+                                    <Grid ColumnDefinitions="*,*">
+                                        <StackPanel Grid.Column="0" Spacing="4">
+                                            <TextBlock Text="Last Successful Backup:"
+                                                       FontSize="12"
+                                                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                                            <TextBlock Name="LastRunTextBlock"
+                                                       Text="Never"
+                                                       FontWeight="SemiBold" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Spacing="4">
+                                            <TextBlock Text="Tracked Files in Snapshot:"
+                                                       FontSize="12"
+                                                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                                            <TextBlock Name="SnapshotCountTextBlock"
+                                                       Text="0 items"
+                                                       FontWeight="SemiBold" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </TabItem>
+
+                    <!-- Tab 2: Snapshots -->
+                    <TabItem Header="Snapshots">
+                        <Grid RowDefinitions="Auto,*" Margin="24">
+                            <!-- Snapshots Header & Actions -->
+                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,16">
                                 <StackPanel Grid.Column="0" Spacing="4">
-                                    <TextBlock Text="Last Successful Backup:"
-                                               FontSize="12"
-                                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-                                    <TextBlock Name="LastRunTextBlock"
-                                               Text="Never"
+                                    <TextBlock Text="Backup Snapshots"
+                                               FontSize="19"
                                                FontWeight="SemiBold" />
+                                    <TextBlock Name="SnapshotsSummaryLabel"
+                                               Text="Scanning destination directory..."
+                                               FontSize="13"
+                                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="1" Spacing="4">
-                                    <TextBlock Text="Tracked Files in Snapshot:"
-                                               FontSize="12"
-                                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
-                                    <TextBlock Name="SnapshotCountTextBlock"
-                                               Text="0 items"
-                                               FontWeight="SemiBold" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                                    <Button Name="RefreshSnapshotsButton"
+                                            Content="⟳ Refresh"
+                                            Padding="12,6" />
+                                    <Button Name="OpenFolderButton"
+                                            Content="📁 Open in File Manager"
+                                            Padding="12,6" />
                                 </StackPanel>
                             </Grid>
-                        </Border>
-                    </StackPanel>
-                </ScrollViewer>
+
+                            <!-- Snapshots List or Empty Message -->
+                            <Grid Grid.Row="1">
+                                <TextBlock Name="EmptySnapshotsTextBlock"
+                                           Text="No backup archives created yet for this profile."
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           FontSize="14"
+                                           Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                                           IsVisible="False" />
+
+                                <ListBox Name="SnapshotsListBox"
+                                         Background="Transparent"
+                                         BorderThickness="0">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate DataType="models:SnapshotItem">
+                                            <Border Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
+                                                    CornerRadius="6"
+                                                    Padding="14,10"
+                                                    Margin="0,0,0,8">
+                                                <Grid ColumnDefinitions="*,Auto">
+                                                    <StackPanel Grid.Column="0" Spacing="4">
+                                                        <TextBlock Text="{Binding FileName}"
+                                                                   FontWeight="SemiBold"
+                                                                   FontSize="13"
+                                                                   TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{Binding FormattedTimestamp, StringFormat='Created: {0}'}"
+                                                                   FontSize="12"
+                                                                   Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                                                    </StackPanel>
+                                                    <Border Grid.Column="1"
+                                                            Background="{DynamicResource SystemControlBackgroundBaseLowBrush}"
+                                                            CornerRadius="4"
+                                                            Padding="10,4"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding FormattedSize}"
+                                                                   FontWeight="SemiBold"
+                                                                   FontSize="12" />
+                                                    </Border>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </Grid>
+                        </Grid>
+                    </TabItem>
+                </TabControl>
             </Grid>
         </Grid>
 

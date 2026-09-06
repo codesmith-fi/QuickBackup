@@ -58,6 +58,7 @@ public static class EngineTestRunner
         await RunTest("ProfileController CRUD and Validation", TestProfileControllerCrudAndValidation);
         await RunTest("SchedulerService Periodic Trigger and Lifecycle", TestSchedulerServiceLifecycle);
         await RunTest("BackupController Orchestration, Zero-Write Idle, and Cancellation", TestBackupControllerOrchestration);
+        await RunTest("Snapshot Inspection and Size Formatting", TestSnapshotInspectionAndFormatting);
 
         Console.WriteLine("==================================================");
         Console.WriteLine($"Results: {passed} passed, {failed} failed.");
@@ -638,6 +639,51 @@ public static class EngineTestRunner
         finally
         {
             SafeDeleteDirectory(baseDir);
+        }
+    }
+
+    private static async Task TestSnapshotInspectionAndFormatting()
+    {
+        // 1. Test size formatting
+        Assert(SnapshotItem.FormatSize(0) == "0 B", "FormatSize 0 should be 0 B");
+        Assert(SnapshotItem.FormatSize(512) == "512 B", "FormatSize 512 should be 512 B");
+        Assert(SnapshotItem.FormatSize(1024) == "1 KB", "FormatSize 1024 should be 1 KB");
+        Assert(SnapshotItem.FormatSize(1024 * 1024 * 5) == "5 MB", "FormatSize 5MB should be 5 MB");
+
+        // 2. Test GetSnapshots directory inspection and sorting
+        string tempDir = Path.Combine(Path.GetTempPath(), "qb_test_snapshots_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string snap1 = Path.Combine(tempDir, "GameSaves_2026-09-06_01-00-00.zip");
+            string snap2 = Path.Combine(tempDir, "GameSaves_2026-09-06_02-30-00.zip");
+            string otherSnap = Path.Combine(tempDir, "OtherGame_2026-09-06_03-00-00.zip");
+            string badName = Path.Combine(tempDir, "GameSaves_invalid.zip");
+            string txtFile = Path.Combine(tempDir, "notes.txt");
+
+            await File.WriteAllBytesAsync(snap1, new byte[2048]);
+            await File.WriteAllBytesAsync(snap2, new byte[4096]);
+            await File.WriteAllBytesAsync(otherSnap, new byte[1024]);
+            await File.WriteAllTextAsync(badName, "invalid");
+            await File.WriteAllTextAsync(txtFile, "text");
+
+            var engine = new ArchiveEngine();
+            var snapshots = engine.GetSnapshots(tempDir, "GameSaves");
+
+            Assert(snapshots.Count == 2, $"Expected 2 matching snapshots, found {snapshots.Count}");
+            Assert(snapshots[0].FileName == "GameSaves_2026-09-06_02-30-00.zip", "Newest snapshot should be first");
+            Assert(snapshots[0].FileSizeBytes == 4096, "File size should match");
+            Assert(snapshots[0].FormattedSize == "4 KB", "Formatted size should be 4 KB");
+            Assert(snapshots[1].FileName == "GameSaves_2026-09-06_01-00-00.zip", "Older snapshot should be second");
+
+            // Test non-existent destination returns empty list
+            var empty = engine.GetSnapshots(Path.Combine(tempDir, "non_existent"), "GameSaves");
+            Assert(empty.Count == 0, "Non-existent destination should return 0 snapshots");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempDir);
         }
     }
 

@@ -277,6 +277,31 @@ public sealed class BackupController : IBackupController
         }
     }
 
+    public Task<IReadOnlyList<SnapshotItem>> GetSnapshotsAsync(string profileId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
+
+        var profile = _profileController.GetProfileById(profileId);
+        if (profile == null || string.IsNullOrWhiteSpace(profile.DestinationPath))
+        {
+            return Task.FromResult<IReadOnlyList<SnapshotItem>>(Array.Empty<SnapshotItem>());
+        }
+
+        return _archiveEngine.GetSnapshotsAsync(profile.DestinationPath, profile.Name, cancellationToken);
+    }
+
+    public void OpenDestinationFolder(string profileId)
+    {
+        if (string.IsNullOrWhiteSpace(profileId))
+            return;
+
+        var profile = _profileController.GetProfileById(profileId);
+        if (profile != null && !string.IsNullOrWhiteSpace(profile.DestinationPath))
+        {
+            _archiveEngine.OpenFolderInExplorer(profile.DestinationPath);
+        }
+    }
+
     private async void OnSchedulerProfileDue(object? sender, ProfileDueEventArgs e)
     {
         try

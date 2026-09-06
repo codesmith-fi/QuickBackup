@@ -22,4 +22,8 @@ public interface IArchiveEngine
         BackupProfile profile,
         IProgress<BackupProgressInfo>? progress = null,
         CancellationToken cancellationToken = default);
+
+    IReadOnlyList<SnapshotItem> GetSnapshots(string destinationDirectory, string profileName);
+    Task<IReadOnlyList<SnapshotItem>> GetSnapshotsAsync(string destinationDirectory, string profileName, CancellationToken cancellationToken = default);
+    void OpenFolderInExplorer(string folderPath);
 }

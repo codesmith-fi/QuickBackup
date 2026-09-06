@@ -72,4 +72,7 @@ public interface IBackupController : IDisposable
 
     void StartScheduler();
     void StopScheduler();
+
+    Task<System.Collections.Generic.IReadOnlyList<SnapshotItem>> GetSnapshotsAsync(string profileId, CancellationToken cancellationToken = default);
+    void OpenDestinationFolder(string profileId);
 }

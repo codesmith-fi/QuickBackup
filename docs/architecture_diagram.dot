@@ -1,0 +1,260 @@
+digraph QuickBackupArchitecture {
+    graph [
+        rankdir="TB",
+        nodesep=0.7,
+        ranksep=0.9,
+        fontname="Inter,Segoe UI,Helvetica,Arial,sans-serif",
+        fontsize=14,
+        compound=true,
+        bgcolor="#F8FAFC",
+        pad="0.4",
+        dpi=300
+    ];
+
+    node [
+        fontname="Inter,Segoe UI,Helvetica,Arial,sans-serif",
+        fontsize=11,
+        shape="record",
+        style="filled,rounded",
+        penwidth=1.8
+    ];
+
+    edge [
+        fontname="Inter,Segoe UI,Helvetica,Arial,sans-serif",
+        fontsize=9,
+        penwidth=1.4,
+        color="#475569"
+    ];
+
+    // ==========================================
+    // 1. VIEWS / UI LAYER
+    // ==========================================
+    subgraph cluster_views {
+        label = "Views & Presentation Layer (Avalonia UI)";
+        fontname = "Inter,Segoe UI,Helvetica,Arial,sans-serif";
+        fontsize = 13;
+        fontcolor = "#4C1D95";
+        style = "filled,rounded";
+        fillcolor = "#F5F3FF";
+        color = "#8B5CF6";
+        penwidth = 2.0;
+
+        App [
+            label = "{\<Application\>\nApp.axaml / App.axaml.cs|+ OnFrameworkInitializationCompleted()\l+ OnExit()\l|- Composition root: instantiates controllers\l}";
+            fillcolor = "#EDE9FE";
+            color = "#7C3AED";
+        ];
+
+        MainWindow [
+            label = "{\<Window\>\nMainWindow.axaml / MainWindow.axaml.cs|+ Left Sidebar: Profile List & Status\l+ Tab 1: Configuration Editor\l+ Tab 2: Snapshot Viewer\l+ Bottom: Live Progress & Cancel Bar\l|- StorageProvider file/folder pickers\l- Dispatches events to UIThread\l}";
+            fillcolor = "#EDE9FE";
+            color = "#7C3AED";
+        ];
+
+        ConfirmDialog [
+            label = "{\<Window\>\nConfirmDialog.axaml / ConfirmDialog.axaml.cs|+ ShowAsync(owner, title, message, ...)\l|- Cancel backup confirmation modal\l- Delete profile confirmation modal\l}";
+            fillcolor = "#EDE9FE";
+            color = "#7C3AED";
+        ];
+    }
+
+    // ==========================================
+    // 2. CONTROLLERS LAYER
+    // ==========================================
+    subgraph cluster_controllers {
+        label = "Controllers Layer (Application Orchestration)";
+        fontname = "Inter,Segoe UI,Helvetica,Arial,sans-serif";
+        fontsize = 13;
+        fontcolor = "#065F46";
+        style = "filled,rounded";
+        fillcolor = "#ECFDF5";
+        color = "#10B981";
+        penwidth = 2.0;
+
+        IProfileController [
+            label = "{\<interface\>\nIProfileController|+ Profiles : IReadOnlyList\<BackupProfile\>\l+ InitializeAsync()\l+ CreateProfileAsync(...)\l+ UpdateProfileAsync(...)\l+ DeleteProfileAsync(...)\l+ ValidateProfile(profile)\l+ event ProfileAdded / Updated / Deleted\l+ event ConfigurationChanged\l}";
+            fillcolor = "#D1FAE5";
+            color = "#059669";
+        ];
+
+        ProfileController [
+            label = "{ProfileController|- _storageService : IProfileStorageService\l- _config : AppConfiguration\l- _syncLock : object\l|+ CRUD operations & validation\l}";
+            fillcolor = "#A7F3D0";
+            color = "#047857";
+        ];
+
+        IBackupController [
+            label = "{\<interface\>\nIBackupController|+ TriggerBackupAsync(profileId)\l+ CancelBackup(profileId)\l+ CancelAllBackups()\l+ IsBackupRunning(profileId)\l+ GetSnapshotsAsync(profileId)\l+ OpenDestinationFolder(profileId)\l+ StartScheduler() / StopScheduler()\l+ event ProgressChanged\l+ event BackupCompleted\l}";
+            fillcolor = "#D1FAE5";
+            color = "#059669";
+        ];
+
+        BackupController [
+            label = "{BackupController|- _diffEngine : IDiffEngine\l- _archiveEngine : IArchiveEngine\l- _schedulerService : ISchedulerService\l- _profileController : IProfileController\l- _activeCts : Dictionary\<string, Cts\>\l|+ Zero-Write Idle evaluation\l+ Background task & CTS orchestration\l}";
+            fillcolor = "#A7F3D0";
+            color = "#047857";
+        ];
+    }
+
+    // ==========================================
+    // 3. CORE SERVICES & ENGINES LAYER
+    // ==========================================
+    subgraph cluster_services {
+        label = "Services & Core Engines Layer (I/O, Diff, Compression, Scheduler)";
+        fontname = "Inter,Segoe UI,Helvetica,Arial,sans-serif";
+        fontsize = 13;
+        fontcolor = "#0369A1";
+        style = "filled,rounded";
+        fillcolor = "#F0F9FF";
+        color = "#0284C7";
+        penwidth = 2.0;
+
+        IProfileStorageService [
+            label = "{\<interface\>\nIProfileStorageService|+ StorageFilePath : string\l+ LoadAsync() : AppConfiguration\l+ SaveAsync(config)\l}";
+            fillcolor = "#E0F2FE";
+            color = "#0284C7";
+        ];
+
+        ProfileStorageService [
+            label = "{ProfileStorageService|- Thread-safe SemaphoreSlim\l- Atomic .tmp staging & File.Move\l- System.Text.Json serialization\l}";
+            fillcolor = "#BAE6FD";
+            color = "#0369A1";
+        ];
+
+        IDiffEngine [
+            label = "{\<interface\>\nIDiffEngine|+ ScanSources(sourcePaths)\l+ ScanSourcesAsync(sourcePaths)\l+ ComputeDiff(prev, current) : DiffResult\l+ HasChanges(prev, current) : bool\l}";
+            fillcolor = "#E0F2FE";
+            color = "#0284C7";
+        ];
+
+        DiffEngine [
+            label = "{DiffEngine|- Recursive directory & file scan\l- Cross-platform path comparers\l- Compares file size & UTC timestamp\l}";
+            fillcolor = "#BAE6FD";
+            color = "#0369A1";
+        ];
+
+        IArchiveEngine [
+            label = "{\<interface\>\nIArchiveEngine|+ CreateArchiveAsync(dst, name, sources, progress, cts)\l+ CreateBackupAsync(profile, progress, cts)\l+ GetSnapshots(dst, name) : IReadOnlyList\<SnapshotItem\>\l+ OpenFolderInExplorer(folderPath)\l}";
+            fillcolor = "#E0F2FE";
+            color = "#0284C7";
+        ];
+
+        ArchiveEngine [
+            label = "{ArchiveEngine|- ZipArchive compression (.zip)\l- Preserves internal paths with '/'\l- Cross-platform name sanitization\l- Abort cleanup of partial .tmp archives\l- Regex-based snapshot scanning\l- Launches xdg-open / explorer / open\l}";
+            fillcolor = "#BAE6FD";
+            color = "#0369A1";
+        ];
+
+        ISchedulerService [
+            label = "{\<interface\>\nISchedulerService|+ IsRunning : bool\l+ TickInterval : TimeSpan\l+ Start(profileProvider, cts)\l+ Stop()\l+ event ProfileDue\l}";
+            fillcolor = "#E0F2FE";
+            color = "#0284C7";
+        ];
+
+        SchedulerService [
+            label = "{SchedulerService|- System.Threading.PeriodicTimer\l- Non-blocking async ProfileDue dispatch\l- Evaluates IntervalMinutes vs LastRunUtc\l- Deadlock-free stop lifecycle\l}";
+            fillcolor = "#BAE6FD";
+            color = "#0369A1";
+        ];
+    }
+
+    // ==========================================
+    // 4. DATA MODELS LAYER
+    // ==========================================
+    subgraph cluster_models {
+        label = "Data Models & Data Contracts";
+        fontname = "Inter,Segoe UI,Helvetica,Arial,sans-serif";
+        fontsize = 13;
+        fontcolor = "#92400E";
+        style = "filled,rounded";
+        fillcolor = "#FFFBEB";
+        color = "#F59E0B";
+        penwidth = 2.0;
+
+        AppConfiguration [
+            label = "{AppConfiguration|+ Version : int\l+ Profiles : List\<BackupProfile\>\l}";
+            fillcolor = "#FEF3C7";
+            color = "#D97706";
+        ];
+
+        BackupProfile [
+            label = "{BackupProfile|+ Id : string (Guid)\l+ Name : string\l+ DestinationPath : string\l+ IntervalMinutes : int\l+ IsEnabled : bool\l+ SourcePaths : List\<string\>\l+ LastRunUtc : DateTime?\l+ LastSnapshot : Dictionary\<string, FileMetadata\>\l+ IsValid : bool\l}";
+            fillcolor = "#FEF3C7";
+            color = "#D97706";
+        ];
+
+        FileMetadata [
+            label = "{FileMetadata|+ FilePath : string\l+ FileSize : long\l+ LastWriteTimeUtc : DateTime\l|+ Equals(other) with OS path rules\l}";
+            fillcolor = "#FEF3C7";
+            color = "#D97706";
+        ];
+
+        SnapshotItem [
+            label = "{SnapshotItem|+ FileName : string\l+ FullPath : string\l+ TimestampUtc : DateTime\l+ FileSizeBytes : long\l+ FormattedSize : string\l+ FormattedTimestamp : string\l|+ FormatSize(bytes) : string\l}";
+            fillcolor = "#FEF3C7";
+            color = "#D97706";
+        ];
+
+        BackupProgressInfo [
+            label = "{BackupProgressInfo|+ Percentage : double\l+ CurrentFileName : string\l+ CurrentOperation : string\l+ ProcessedFiles / TotalFiles : int\l+ ProcessedBytes / TotalBytes : long\l+ IsCancelled : bool\l+ IsCompleted : bool\l+ ErrorMessage : string?\l}";
+            fillcolor = "#FEF3C7";
+            color = "#D97706";
+        ];
+
+        DiffResult [
+            label = "{DiffResult|+ AddedFiles : IReadOnlyList\<string\>\l+ ModifiedFiles : IReadOnlyList\<string\>\l+ RemovedFiles : IReadOnlyList\<string\>\l+ UnchangedFiles : IReadOnlyList\<string\>\l+ HasChanges : bool\l}";
+            fillcolor = "#FEF3C7";
+            color = "#D97706";
+        ];
+    }
+
+    // ==========================================
+    // RELATIONSHIPS & DEPENDENCIES
+    // ==========================================
+
+    // App composition
+    App -> MainWindow [label="creates & shows", style="dashed"];
+    App -> ProfileStorageService [label="instantiates", style="dashed"];
+    App -> ProfileController [label="instantiates", style="dashed"];
+    App -> BackupController [label="instantiates", style="dashed"];
+    App -> SchedulerService [label="instantiates", style="dashed"];
+    App -> DiffEngine [label="instantiates", style="dashed"];
+    App -> ArchiveEngine [label="instantiates", style="dashed"];
+
+    // View to Controller
+    MainWindow -> IProfileController [label="invokes CRUD & binds", color="#6D28D9", penwidth=1.6];
+    MainWindow -> IBackupController [label="triggers backup & cancel", color="#6D28D9", penwidth=1.6];
+    MainWindow -> ConfirmDialog [label="shows modal", style="dotted", color="#6D28D9"];
+
+    // Controller implementations
+    ProfileController -> IProfileController [arrowhead="empty", style="dashed", label="implements"];
+    BackupController -> IBackupController [arrowhead="empty", style="dashed", label="implements"];
+
+    // Service implementations
+    ProfileStorageService -> IProfileStorageService [arrowhead="empty", style="dashed", label="implements"];
+    DiffEngine -> IDiffEngine [arrowhead="empty", style="dashed", label="implements"];
+    ArchiveEngine -> IArchiveEngine [arrowhead="empty", style="dashed", label="implements"];
+    SchedulerService -> ISchedulerService [arrowhead="empty", style="dashed", label="implements"];
+
+    // Controller dependencies
+    ProfileController -> IProfileStorageService [label="persists config", color="#059669", penwidth=1.6];
+    BackupController -> IProfileController [label="updates profile snapshot", color="#059669", penwidth=1.6];
+    BackupController -> IDiffEngine [label="scans & diffs", color="#059669", penwidth=1.6];
+    BackupController -> IArchiveEngine [label="creates zip & gets snapshots", color="#059669", penwidth=1.6];
+    BackupController -> ISchedulerService [label="subscribes to ProfileDue", color="#059669", style="dashed"];
+
+    // Events flow
+    ISchedulerService -> BackupController [label="event ProfileDue", style="dotted", color="#0284C7", arrowhead="vee"];
+    IBackupController -> MainWindow [label="events: ProgressChanged, BackupCompleted", style="dotted", color="#10B981", arrowhead="vee"];
+    IProfileController -> MainWindow [label="events: ConfigurationChanged, ProfileAdded/Updated/Deleted", style="dotted", color="#10B981", arrowhead="vee"];
+
+    // Service & Controller to Models
+    ProfileStorageService -> AppConfiguration [label="serializes/deserializes", color="#0284C7"];
+    AppConfiguration -> BackupProfile [label="contains list of", color="#D97706"];
+    BackupProfile -> FileMetadata [label="stores snapshot of", color="#D97706"];
+    DiffEngine -> FileMetadata [label="creates & compares", color="#0284C7"];
+    DiffEngine -> DiffResult [label="produces", color="#0284C7"];
+    ArchiveEngine -> SnapshotItem [label="creates list of", color="#0284C7"];
+    ArchiveEngine -> BackupProgressInfo [label="reports via IProgress", color="#0284C7"];
+    BackupController -> BackupProgressInfo [label="dispatches", color="#059669"];
+}

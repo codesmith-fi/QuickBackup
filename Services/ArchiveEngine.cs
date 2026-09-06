@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using QuickBackup.Models;
@@ -343,6 +346,105 @@ public sealed class ArchiveEngine : IArchiveEngine
         catch
         {
             // Ignore error during cleanup
+        }
+    }
+
+    public IReadOnlyList<SnapshotItem> GetSnapshots(string destinationDirectory, string profileName)
+    {
+        if (string.IsNullOrWhiteSpace(destinationDirectory) || !Directory.Exists(destinationDirectory))
+        {
+            return Array.Empty<SnapshotItem>();
+        }
+
+        string sanitizedName = SanitizeFileName(profileName);
+        string escapedName = Regex.Escape(sanitizedName);
+        var regex = new Regex($"^{escapedName}_(\\d{{4}}-\\d{{2}}-\\d{{2}}_\\d{{2}}-\\d{{2}}-\\d{{2}})(?:_\\d+)?\\.zip$", RegexOptions.IgnoreCase);
+
+        var results = new List<SnapshotItem>();
+        var dirInfo = new DirectoryInfo(destinationDirectory);
+
+        try
+        {
+            foreach (var fi in dirInfo.EnumerateFiles("*.zip"))
+            {
+                var match = regex.Match(fi.Name);
+                if (match.Success)
+                {
+                    string timestampStr = match.Groups[1].Value;
+                    DateTime timestampUtc;
+                    if (DateTime.TryParseExact(timestampStr, "yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var localDt))
+                    {
+                        timestampUtc = localDt.ToUniversalTime();
+                    }
+                    else
+                    {
+                        timestampUtc = fi.LastWriteTimeUtc;
+                    }
+
+                    results.Add(new SnapshotItem
+                    {
+                        FileName = fi.Name,
+                        FullPath = fi.FullName,
+                        TimestampUtc = timestampUtc,
+                        FileSizeBytes = fi.Length
+                    });
+                }
+            }
+        }
+        catch
+        {
+            // Ignore access errors on destination directory enumeration
+        }
+
+        return results.OrderByDescending(s => s.TimestampUtc).ToList();
+    }
+
+    public Task<IReadOnlyList<SnapshotItem>> GetSnapshotsAsync(
+        string destinationDirectory,
+        string profileName,
+        CancellationToken cancellationToken = default)
+    {
+        return Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return GetSnapshots(destinationDirectory, profileName);
+        }, cancellationToken);
+    }
+
+    public void OpenFolderInExplorer(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+            return;
+
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"\"{folderPath}\"",
+                    UseShellExecute = true
+                });
+            }
+            else if (OperatingSystem.IsMacOS())
+            {
+                Process.Start("open", $"\"{folderPath}\"");
+            }
+            else // Linux / Unix
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "xdg-open",
+                    Arguments = $"\"{folderPath}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                });
+            }
+        }
+        catch
+        {
+            // Ignore errors opening external explorer
         }
     }
 }

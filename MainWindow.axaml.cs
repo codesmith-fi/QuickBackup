@@ -64,6 +64,9 @@ public partial class MainWindow : Window
         AddSourceFolderButton.Click += OnAddSourceFolderClicked;
         AddSourceFileButton.Click += OnAddSourceFileClicked;
         RemoveSourceButton.Click += OnRemoveSourceClicked;
+        RefreshSnapshotsButton.Click += OnRefreshSnapshotsClicked;
+        OpenFolderButton.Click += OnOpenFolderClicked;
+        ProfileTabControl.SelectionChanged += OnTabControlSelectionChanged;
 
         ProfilesListBox.SelectionChanged += OnProfilesSelectionChanged;
 
@@ -148,7 +151,7 @@ public partial class MainWindow : Window
 
     private void PopulateEditor(BackupProfile profile)
     {
-        EditorScrollViewer.IsVisible = true;
+        ProfileTabControl.IsVisible = true;
         EmptyStateTextBlock.IsVisible = false;
 
         ProfileNameTextBox.Text = profile.Name;
@@ -164,12 +167,80 @@ public partial class MainWindow : Window
             : "Never";
 
         SnapshotCountTextBlock.Text = $"{profile.LastSnapshot?.Count ?? 0} items";
+
+        if (ProfileTabControl.SelectedIndex == 1)
+        {
+            _ = LoadSnapshotsForSelectedProfileAsync();
+        }
     }
 
     private void ShowEmptyState()
     {
-        EditorScrollViewer.IsVisible = false;
+        ProfileTabControl.IsVisible = false;
         EmptyStateTextBlock.IsVisible = true;
+    }
+
+    private void OnTabControlSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (ProfileTabControl.SelectedIndex == 1)
+        {
+            _ = LoadSnapshotsForSelectedProfileAsync();
+        }
+    }
+
+    private void OnRefreshSnapshotsClicked(object? sender, RoutedEventArgs e)
+    {
+        _ = LoadSnapshotsForSelectedProfileAsync();
+    }
+
+    private void OnOpenFolderClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_selectedProfile != null && !string.IsNullOrWhiteSpace(_selectedProfile.DestinationPath))
+        {
+            _backupController.OpenDestinationFolder(_selectedProfile.Id);
+        }
+        else
+        {
+            StatusLabel.Text = "Destination directory is not set.";
+        }
+    }
+
+    private async Task LoadSnapshotsForSelectedProfileAsync()
+    {
+        if (_selectedProfile == null || string.IsNullOrWhiteSpace(_selectedProfile.DestinationPath))
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                SnapshotsSummaryLabel.Text = "Destination directory is not configured.";
+                SnapshotsListBox.ItemsSource = null;
+                EmptySnapshotsTextBlock.IsVisible = true;
+            });
+            return;
+        }
+
+        string profileId = _selectedProfile.Id;
+        var snapshots = await _backupController.GetSnapshotsAsync(profileId).ConfigureAwait(false);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_selectedProfile?.Id != profileId)
+                return;
+
+            SnapshotsListBox.ItemsSource = snapshots;
+
+            if (snapshots.Count == 0)
+            {
+                EmptySnapshotsTextBlock.IsVisible = true;
+                SnapshotsSummaryLabel.Text = "0 snapshots found";
+            }
+            else
+            {
+                EmptySnapshotsTextBlock.IsVisible = false;
+                long totalBytes = snapshots.Sum(s => s.FileSizeBytes);
+                string totalFormatted = SnapshotItem.FormatSize(totalBytes);
+                SnapshotsSummaryLabel.Text = $"{snapshots.Count} Snapshot{(snapshots.Count == 1 ? "" : "s")} ({totalFormatted} total)";
+            }
+        });
     }
 
     private void OnAddProfileClicked(object? sender, RoutedEventArgs e)
@@ -442,6 +513,7 @@ public partial class MainWindow : Window
                     _selectedProfile = refreshed;
                     PopulateEditor(refreshed);
                 }
+                _ = LoadSnapshotsForSelectedProfileAsync();
             }
         });
     }
