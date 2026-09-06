@@ -1,6 +1,7 @@
 # Build results
 bin/
 obj/
+dist/
 [Dd]ebug/
 [Rr]elease/
 x64/

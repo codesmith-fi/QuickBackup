@@ -183,7 +183,17 @@ dotnet run -- --run-tests
 ```
 
 ### Publishing Single-File Self-Contained Executables
-To generate a standalone single-file binary with zero runtime dependencies:
+You can use the provided `Makefile` to quickly build and package binaries into `./dist/`:
+
+```bash
+make linux        # Builds Linux standalone binary (dist/linux/QuickBackup)
+make win          # Builds Windows standalone executable (dist/windows/QuickBackup.exe)
+make package-all  # Cleans and builds both Linux and Windows distribution packages
+make test         # Runs the 14-test verification suite
+make clean        # Cleans dist/, bin/, and obj/ directories
+```
+
+Or using `dotnet publish` directly:
 
 **Linux (x64):**
 ```bash
