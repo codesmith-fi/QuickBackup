@@ -18,10 +18,13 @@ public partial class AboutDialog : Window
         Close();
     }
 
-    public static async Task ShowAsync(Window owner, string appName = "QuickBackup")
+    public static async Task ShowAsync(Window owner, string? appName = null)
     {
         var dialog = new AboutDialog();
-        dialog.AppNameTextBlock.Text = appName;
+        if (appName != null)
+        {
+            dialog.AppNameTextBlock.Text = appName;
+        }
         await dialog.ShowDialog(owner);
     }
 }
