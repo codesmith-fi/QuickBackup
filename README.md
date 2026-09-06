@@ -1,9 +1,10 @@
 # QuickBackup
 
+[![Build & Release](https://github.com/codesmith-fi/QuickBackup/actions/workflows/release.yml/badge.svg)](https://github.com/codesmith-fi/QuickBackup/actions/workflows/release.yml)
 [![.NET 9](https://img.shields.io/badge/.NET-9.0-512BD4?style=flat&logo=dotnet)](https://dotnet.microsoft.com/)
 [![Avalonia UI](https://img.shields.io/badge/Avalonia-12.1.2-8B5CF6?style=flat&logo=avalonia)](https://avaloniaui.net/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D4?style=flat)](#)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](#)
+[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE.md)
 
 **QuickBackup** is a lightweight, high-performance, cross-platform backup utility built with **C# / .NET 9** and **Avalonia UI**. It empowers users to define custom, independent backup profiles that periodically inspect configured directories and files, automatically generating self-contained, timestamped `.zip` archives whenever modifications are detected.
 
