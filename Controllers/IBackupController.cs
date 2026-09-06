@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using QuickBackup.Models;
+using QuickBackup.Services;
 
 namespace QuickBackup.Controllers;
 
@@ -79,4 +80,9 @@ public interface IBackupController : IDisposable
     void OpenDestinationFolder(string profileId);
     bool DeleteSnapshot(string profileId, string snapshotFullPath);
     string? RenameSnapshot(string profileId, string snapshotFullPath, string? newLabel);
+    Task<RestoreResult> RestoreSnapshotAsync(
+        string profileId,
+        string snapshotFullPath,
+        Func<string, Task<OverwriteDecision>> promptOverwriteCallback,
+        CancellationToken cancellationToken = default);
 }

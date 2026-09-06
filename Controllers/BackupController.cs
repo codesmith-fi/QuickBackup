@@ -18,6 +18,7 @@ public sealed class BackupController : IBackupController
     private readonly IDiffEngine _diffEngine;
     private readonly IArchiveEngine _archiveEngine;
     private readonly ISchedulerService _schedulerService;
+    private readonly IRestoreService _restoreService;
 
     private readonly object _syncLock = new();
     private readonly Dictionary<string, CancellationTokenSource> _activeCts = new(StringComparer.OrdinalIgnoreCase);
@@ -33,12 +34,14 @@ public sealed class BackupController : IBackupController
         IProfileController profileController,
         IDiffEngine diffEngine,
         IArchiveEngine archiveEngine,
-        ISchedulerService schedulerService)
+        ISchedulerService schedulerService,
+        IRestoreService? restoreService = null)
     {
         _profileController = profileController ?? throw new ArgumentNullException(nameof(profileController));
         _diffEngine = diffEngine ?? throw new ArgumentNullException(nameof(diffEngine));
         _archiveEngine = archiveEngine ?? throw new ArgumentNullException(nameof(archiveEngine));
         _schedulerService = schedulerService ?? throw new ArgumentNullException(nameof(schedulerService));
+        _restoreService = restoreService ?? new RestoreService();
 
         _schedulerService.ProfileDue += OnSchedulerProfileDue;
     }
@@ -339,6 +342,28 @@ public sealed class BackupController : IBackupController
         }
 
         return _archiveEngine.RenameSnapshot(snapshotFullPath, profile.Name, newLabel);
+    }
+
+    public async Task<RestoreResult> RestoreSnapshotAsync(
+        string profileId,
+        string snapshotFullPath,
+        Func<string, Task<OverwriteDecision>> promptOverwriteCallback,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(snapshotFullPath);
+        ArgumentNullException.ThrowIfNull(promptOverwriteCallback);
+
+        var profile = _profileController.GetProfileById(profileId);
+        if (profile == null)
+        {
+            return new RestoreResult
+            {
+                ErrorMessage = $"Profile with ID '{profileId}' not found."
+            };
+        }
+
+        return await _restoreService.RestoreSnapshotAsync(snapshotFullPath, profile, promptOverwriteCallback, cancellationToken).ConfigureAwait(false);
     }
 
     private async void OnSchedulerProfileDue(object? sender, ProfileDueEventArgs e)

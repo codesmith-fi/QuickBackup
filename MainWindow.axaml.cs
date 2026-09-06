@@ -22,6 +22,7 @@ public partial class MainWindow : Window
     private BackupProfile? _selectedProfile;
     private bool _isCreatingNewProfile;
     private string? _activeRunningProfileId;
+    private bool _isRestoring;
 
     public MainWindow()
         : this(CreateDefaultControllers())
@@ -241,6 +242,88 @@ public partial class MainWindow : Window
                 SnapshotsSummaryLabel.Text = $"{snapshots.Count} Snapshot{(snapshots.Count == 1 ? "" : "s")} ({totalFormatted} total)";
             }
         });
+    }
+
+    private async void OnRestoreSnapshotItemClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button button && button.DataContext is SnapshotItem snapshot)
+        {
+            if (_selectedProfile == null)
+                return;
+
+            if (_isRestoring || !string.IsNullOrEmpty(_activeRunningProfileId))
+            {
+                StatusLabel.Text = "An operation is already in progress.";
+                return;
+            }
+
+            bool confirm = await ConfirmDialog.ShowAsync(
+                this,
+                "Restore Snapshot",
+                $"Are you sure you want to restore snapshot '{snapshot.FileName}'?\n\nExisting files in the destination will be checked for conflicts.",
+                "Restore",
+                "Cancel");
+
+            if (!confirm)
+                return;
+
+            string profileId = _selectedProfile.Id;
+            string snapshotPath = snapshot.FullPath;
+            _isRestoring = true;
+            BackupProgressBar.IsIndeterminate = true;
+            StatusLabel.Text = $"Restoring snapshot '{snapshot.FileName}'...";
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var result = await _backupController.RestoreSnapshotAsync(
+                        profileId,
+                        snapshotPath,
+                        (entryName) =>
+                        {
+                            if (Dispatcher.UIThread.CheckAccess())
+                            {
+                                return OverwritePromptDialog.ShowAsync(this, entryName);
+                            }
+
+                            return Dispatcher.UIThread.InvokeAsync(() => OverwritePromptDialog.ShowAsync(this, entryName));
+                        });
+
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        _isRestoring = false;
+                        BackupProgressBar.IsIndeterminate = false;
+
+                        if (result.IsCancelled)
+                        {
+                            StatusLabel.Text = $"Snapshot restore cancelled. Restored: {result.RestoredCount}, Skipped: {result.SkippedCount}.";
+                            BackupProgressBar.Value = 0;
+                        }
+                        else if (!result.Success)
+                        {
+                            StatusLabel.Text = $"Snapshot restore failed: {result.ErrorMessage}";
+                            BackupProgressBar.Value = 0;
+                        }
+                        else
+                        {
+                            StatusLabel.Text = $"Snapshot restored successfully! Restored: {result.RestoredCount} file(s), Skipped: {result.SkippedCount}.";
+                            BackupProgressBar.Value = 100;
+                        }
+                    });
+                }
+                catch (Exception ex)
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        _isRestoring = false;
+                        BackupProgressBar.IsIndeterminate = false;
+                        StatusLabel.Text = $"Snapshot restore error: {ex.Message}";
+                        BackupProgressBar.Value = 0;
+                    });
+                }
+            });
+        }
     }
 
     private async void OnRenameSnapshotItemClicked(object? sender, RoutedEventArgs e)
@@ -486,6 +569,12 @@ public partial class MainWindow : Window
 
     private async void OnBackupNowClicked(object? sender, RoutedEventArgs e)
     {
+        if (_isRestoring)
+        {
+            StatusLabel.Text = "Cannot trigger backup while a restore is in progress.";
+            return;
+        }
+
         if (_selectedProfile == null || _isCreatingNewProfile)
         {
             StatusLabel.Text = "Please save the profile before running a backup.";

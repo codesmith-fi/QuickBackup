@@ -62,6 +62,7 @@ public static class EngineTestRunner
         await RunTest("Snapshot Deletion Safety and Orchestration", TestSnapshotDeletion);
         await RunTest("Custom Snapshot Labels and Discovery", TestCustomSnapshotLabels);
         await RunTest("Snapshot Renaming and Label Updates", TestSnapshotRenaming);
+        await RunTest("Snapshot Restore Service and Conflict Handling", TestSnapshotRestoreService);
 
         Console.WriteLine("==================================================");
         Console.WriteLine($"Results: {passed} passed, {failed} failed.");
@@ -378,7 +379,13 @@ public static class EngineTestRunner
             {
                 if (p.Percentage > 0)
                 {
-                    cts.Cancel(); // Cancel mid-flight
+                    try
+                    {
+                        cts.Cancel(); // Cancel mid-flight
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
                 }
             });
 
@@ -930,6 +937,135 @@ public static class EngineTestRunner
             // Invalid profileId in controller
             Assert(backupCtrl.RenameSnapshot("invalid-id", ctrlRenamed, "Test") == null,
                 "Invalid profile ID in controller should return null");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static async Task TestSnapshotRestoreService()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "qb_test_restore_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(tempDir, "sources");
+        string dstDir = Path.Combine(tempDir, "backups");
+        string restoreTargetDir = Path.Combine(tempDir, "restored");
+
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(dstDir);
+        Directory.CreateDirectory(restoreTargetDir);
+
+        try
+        {
+            // Prepare source files
+            string subDir = Path.Combine(srcDir, "sub");
+            Directory.CreateDirectory(subDir);
+            await File.WriteAllTextAsync(Path.Combine(srcDir, "file1.txt"), "original file 1 content");
+            await File.WriteAllTextAsync(Path.Combine(subDir, "file2.txt"), "original file 2 content");
+
+            var archiveEngine = new ArchiveEngine();
+            string zipPath = await archiveEngine.CreateArchiveAsync(dstDir, "TestRestore", new[] { srcDir }, "v1");
+            Assert(File.Exists(zipPath), "Backup archive must exist");
+
+            var restoreService = new RestoreService();
+
+            // 1. Restore to empty directory - clean restore
+            var cleanResult = await restoreService.RestoreSnapshotAsync(
+                zipPath,
+                restoreTargetDir,
+                _ => Task.FromResult(OverwriteDecision.Cancel));
+
+            Assert(cleanResult.Success, "Clean restore should succeed");
+            Assert(cleanResult.RestoredCount == 2, $"Expected 2 restored files, got {cleanResult.RestoredCount}");
+            Assert(cleanResult.SkippedCount == 0, "No files should be skipped in empty directory");
+            Assert(File.ReadAllText(Path.Combine(restoreTargetDir, "file1.txt")) == "original file 1 content", "file1.txt content mismatch");
+            Assert(File.ReadAllText(Path.Combine(restoreTargetDir, "sub", "file2.txt")) == "original file 2 content", "file2.txt content mismatch");
+
+            // 2. Overwrite decision: No (Skip)
+            await File.WriteAllTextAsync(Path.Combine(restoreTargetDir, "file1.txt"), "modified conflict content");
+            var skipResult = await restoreService.RestoreSnapshotAsync(
+                zipPath,
+                restoreTargetDir,
+                file => Task.FromResult(file.Contains("file1.txt") ? OverwriteDecision.No : OverwriteDecision.Yes));
+
+            Assert(skipResult.Success, "Restore with skip should succeed");
+            Assert(skipResult.SkippedCount == 1, $"Expected 1 skipped file, got {skipResult.SkippedCount}");
+            Assert(File.ReadAllText(Path.Combine(restoreTargetDir, "file1.txt")) == "modified conflict content", "file1.txt should have been preserved (skipped)");
+
+            // 3. Overwrite decision: Yes
+            var overwriteResult = await restoreService.RestoreSnapshotAsync(
+                zipPath,
+                restoreTargetDir,
+                file => Task.FromResult(OverwriteDecision.Yes));
+
+            Assert(overwriteResult.Success, "Restore with Yes should succeed");
+            Assert(overwriteResult.RestoredCount == 2, $"Expected 2 restored files, got {overwriteResult.RestoredCount}");
+            Assert(File.ReadAllText(Path.Combine(restoreTargetDir, "file1.txt")) == "original file 1 content", "file1.txt should be overwritten with archive content");
+
+            // 4. Overwrite decision: YesToAll
+            await File.WriteAllTextAsync(Path.Combine(restoreTargetDir, "file1.txt"), "conflict 1");
+            await File.WriteAllTextAsync(Path.Combine(restoreTargetDir, "sub", "file2.txt"), "conflict 2");
+            int promptCount = 0;
+            var yesToAllResult = await restoreService.RestoreSnapshotAsync(
+                zipPath,
+                restoreTargetDir,
+                _ =>
+                {
+                    promptCount++;
+                    return Task.FromResult(OverwriteDecision.YesToAll);
+                });
+
+            Assert(yesToAllResult.Success, "Restore with YesToAll should succeed");
+            Assert(promptCount == 1, $"Prompt should only be asked once for YesToAll, got {promptCount}");
+            Assert(File.ReadAllText(Path.Combine(restoreTargetDir, "file1.txt")) == "original file 1 content", "file1 should be overwritten");
+            Assert(File.ReadAllText(Path.Combine(restoreTargetDir, "sub", "file2.txt")) == "original file 2 content", "file2 should be overwritten");
+
+            // 5. Overwrite decision: Cancel
+            var cancelResult = await restoreService.RestoreSnapshotAsync(
+                zipPath,
+                restoreTargetDir,
+                _ => Task.FromResult(OverwriteDecision.Cancel));
+
+            Assert(cancelResult.IsCancelled, "Decision Cancel should mark IsCancelled");
+            Assert(!cancelResult.Success, "Cancelled restore is not Success");
+
+            // 6. CancellationToken cancellation
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            var tokenCancelResult = await restoreService.RestoreSnapshotAsync(
+                zipPath,
+                restoreTargetDir,
+                _ => Task.FromResult(OverwriteDecision.Yes),
+                cts.Token);
+
+            Assert(tokenCancelResult.IsCancelled, "Operation with cancelled token should return IsCancelled = true");
+
+            // 7. Controller integration test with profile
+            string storageFile = Path.Combine(tempDir, "profiles.json");
+            var profileStorage = new ProfileStorageService(storageFile);
+            var profileCtrl = new ProfileController(profileStorage);
+            await profileCtrl.InitializeAsync();
+
+            var profile = await profileCtrl.CreateProfileAsync("RestoreTestProfile", dstDir, 10, new[] { srcDir });
+            using var scheduler = new SchedulerService(TimeSpan.FromSeconds(60));
+            using var backupCtrl = new BackupController(profileCtrl, new DiffEngine(), archiveEngine, scheduler, restoreService);
+
+            // Trigger a backup via controller
+            var backupRes = await backupCtrl.TriggerBackupAsync(profile.Id, "ControllerSnap");
+            Assert(backupRes.Success && backupRes.ArchivePath != null, "Backup should succeed");
+
+            // Simulate file modification in the source directory
+            await File.WriteAllTextAsync(Path.Combine(srcDir, "file1.txt"), "corrupted/changed state");
+            Assert(File.ReadAllText(Path.Combine(srcDir, "file1.txt")) == "corrupted/changed state", "File should be modified");
+
+            // Restore via BackupController
+            var ctrlRestoreRes = await backupCtrl.RestoreSnapshotAsync(
+                profile.Id,
+                backupRes.ArchivePath,
+                _ => Task.FromResult(OverwriteDecision.Yes));
+
+            Assert(ctrlRestoreRes.Success, "Controller restore should succeed");
+            Assert(File.ReadAllText(Path.Combine(srcDir, "file1.txt")) == "original file 1 content", "Source file should be restored to original state");
         }
         finally
         {

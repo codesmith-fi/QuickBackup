@@ -1,0 +1,61 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d"
+        x:Class="QuickBackup.Views.OverwritePromptDialog"
+        Title="File Conflict"
+        Width="520" Height="250"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False">
+    <Grid RowDefinitions="*,Auto" Margin="24">
+        <StackPanel Grid.Row="0" VerticalAlignment="Center" Spacing="10">
+            <TextBlock FontSize="16"
+                       FontWeight="SemiBold"
+                       Text="File Conflict" />
+            <TextBlock FontSize="13"
+                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                       Text="The destination file already exists:" />
+            <Border Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
+                    BorderBrush="{DynamicResource SystemControlStrokeColorDefaultBrush}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="10,8">
+                <TextBlock Name="FilePathTextBlock"
+                           FontSize="12"
+                           FontFamily="Cascadia Code,Consolas,Monospace"
+                           TextTrimming="CharacterEllipsis"
+                           Text="path/to/file" />
+            </Border>
+            <TextBlock FontSize="13"
+                       Text="Do you want to replace this file?" />
+        </StackPanel>
+
+        <StackPanel Grid.Row="1"
+                    Orientation="Horizontal"
+                    HorizontalAlignment="Right"
+                    Spacing="10"
+                    Margin="0,16,0,0">
+            <Button Name="YesButton"
+                    Content="Yes"
+                    MinWidth="75"
+                    HorizontalContentAlignment="Center"
+                    Classes="accent"
+                    IsDefault="True" />
+            <Button Name="YesToAllButton"
+                    Content="Yes to All"
+                    MinWidth="90"
+                    HorizontalContentAlignment="Center" />
+            <Button Name="NoButton"
+                    Content="No (Skip)"
+                    MinWidth="85"
+                    HorizontalContentAlignment="Center" />
+            <Button Name="CancelButton"
+                    Content="Cancel"
+                    MinWidth="75"
+                    HorizontalContentAlignment="Center"
+                    IsCancel="True" />
+        </StackPanel>
+    </Grid>
+</Window>
