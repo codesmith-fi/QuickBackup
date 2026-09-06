@@ -1,0 +1,47 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d"
+        x:Class="QuickBackup.Views.AboutDialog"
+        Title="About QuickBackup"
+        Icon="/Assets/app-icon.png"
+        Width="380" Height="270"
+        CanResize="False"
+        WindowStartupLocation="CenterOwner"
+        ShowInTaskbar="False">
+    <Grid RowDefinitions="*,Auto" Margin="24">
+        <StackPanel Grid.Row="0"
+                    VerticalAlignment="Center"
+                    HorizontalAlignment="Center"
+                    Spacing="12">
+            <Image Source="/Assets/app-icon.png"
+                   Width="64" Height="64"
+                   HorizontalAlignment="Center" />
+            <TextBlock Name="AppNameTextBlock"
+                       Text="QuickBackup"
+                       FontSize="18"
+                       FontWeight="Bold"
+                       HorizontalAlignment="Center"
+                       TextAlignment="Center" />
+            <TextBlock Name="CreditsTextBlock"
+                       Text="Credits: Erno Pakarinen and Antigravity 2.x"
+                       FontSize="13"
+                       Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}"
+                       HorizontalAlignment="Center"
+                       TextAlignment="Center" />
+        </StackPanel>
+
+        <StackPanel Grid.Row="1"
+                    HorizontalAlignment="Center"
+                    Margin="0,16,0,0">
+            <Button Name="OkButton"
+                    Content="OK"
+                    MinWidth="85"
+                    HorizontalContentAlignment="Center"
+                    Classes="accent"
+                    IsDefault="True"
+                    IsCancel="True" />
+        </StackPanel>
+    </Grid>
+</Window>

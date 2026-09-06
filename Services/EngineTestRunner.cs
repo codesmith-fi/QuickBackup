@@ -63,6 +63,7 @@ public static class EngineTestRunner
         await RunTest("Custom Snapshot Labels and Discovery", TestCustomSnapshotLabels);
         await RunTest("Snapshot Renaming and Label Updates", TestSnapshotRenaming);
         await RunTest("Snapshot Restore Service and Conflict Handling", TestSnapshotRestoreService);
+        await RunTest("Snapshot Manifest and Multi-Root Restore", TestSnapshotManifestAndMultiRootRestore);
 
         Console.WriteLine("==================================================");
         Console.WriteLine($"Results: {passed} passed, {failed} failed.");
@@ -274,14 +275,15 @@ public static class EngineTestRunner
             // Inspect zip archive entries and relative paths
             using (var archive = ZipFile.OpenRead(zipPath))
             {
-                Assert(archive.Entries.Count == 2, $"Expected 2 zip entries, got {archive.Entries.Count}");
+                Assert(archive.Entries.Count == 3, $"Expected 3 zip entries (including manifest), got {archive.Entries.Count}");
 
                 var entryNames = archive.Entries.Select(e => e.FullName).ToList();
-                Assert(entryNames.Contains("root.txt"), "Archive should contain 'root.txt'");
-                Assert(entryNames.Contains("sub/nested.dat"), "Archive should contain 'sub/nested.dat' with forward slash");
+                Assert(entryNames.Contains(".manifest.json"), "Archive should contain '.manifest.json'");
+                Assert(entryNames.Contains("src_0/root.txt"), "Archive should contain 'src_0/root.txt'");
+                Assert(entryNames.Contains("src_0/sub/nested.dat"), "Archive should contain 'src_0/sub/nested.dat' with forward slash");
 
                 // Verify entry content
-                var rootEntry = archive.GetEntry("root.txt")!;
+                var rootEntry = archive.GetEntry("src_0/root.txt")!;
                 using var reader = new StreamReader(rootEntry.Open());
                 string rootContent = await reader.ReadToEndAsync();
                 Assert(rootContent == "Root file content", "Extracted content must match original");
@@ -337,14 +339,15 @@ public static class EngineTestRunner
 
             using (var archive = ZipFile.OpenRead(zipPath))
             {
-                Assert(archive.Entries.Count == 3, $"Expected 3 entries in multi-source archive, got {archive.Entries.Count}");
+                Assert(archive.Entries.Count == 4, $"Expected 4 entries in multi-source archive (including manifest), got {archive.Entries.Count}");
 
                 var entryNames = archive.Entries.Select(e => e.FullName).ToList();
-                Assert(entryNames.Contains("DirA/fileA.txt"), "Should contain 'DirA/fileA.txt'");
-                Assert(entryNames.Contains("DirB/fileB.txt"), "Should contain 'DirB/fileB.txt'");
-                Assert(entryNames.Contains("standalone.txt"), "Should contain 'standalone.txt'");
+                Assert(entryNames.Contains(".manifest.json"), "Should contain '.manifest.json'");
+                Assert(entryNames.Contains("src_0/fileA.txt"), "Should contain 'src_0/fileA.txt'");
+                Assert(entryNames.Contains("src_1/fileB.txt"), "Should contain 'src_1/fileB.txt'");
+                Assert(entryNames.Contains("src_2/standalone.txt"), "Should contain 'src_2/standalone.txt'");
 
-                var standaloneEntry = archive.GetEntry("standalone.txt")!;
+                var standaloneEntry = archive.GetEntry("src_2/standalone.txt")!;
                 using var reader = new StreamReader(standaloneEntry.Open());
                 string text = await reader.ReadToEndAsync();
                 Assert(text == "Standalone Content", "Standalone file content must match");
@@ -1066,6 +1069,166 @@ public static class EngineTestRunner
 
             Assert(ctrlRestoreRes.Success, "Controller restore should succeed");
             Assert(File.ReadAllText(Path.Combine(srcDir, "file1.txt")) == "original file 1 content", "Source file should be restored to original state");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static async Task TestSnapshotManifestAndMultiRootRestore()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "qb_test_manifest_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            // 1. Setup two directories with identical folder names ("data") on different parent paths
+            string dirA = Path.Combine(tempDir, "dirA", "data");
+            string dirB = Path.Combine(tempDir, "dirB", "data");
+            string dstDir = Path.Combine(tempDir, "dst");
+            string restoreTargetDir = Path.Combine(tempDir, "custom_restore");
+
+            Directory.CreateDirectory(dirA);
+            Directory.CreateDirectory(dirB);
+            Directory.CreateDirectory(dstDir);
+            Directory.CreateDirectory(restoreTargetDir);
+
+            string fileA1 = Path.Combine(dirA, "file1.txt");
+            string fileAShared = Path.Combine(dirA, "shared.txt");
+            string fileB2 = Path.Combine(dirB, "file2.txt");
+            string fileBShared = Path.Combine(dirB, "shared.txt");
+
+            await File.WriteAllTextAsync(fileA1, "Dir A File 1 Content");
+            await File.WriteAllTextAsync(fileAShared, "Dir A Shared Content");
+            await File.WriteAllTextAsync(fileB2, "Dir B File 2 Content");
+            await File.WriteAllTextAsync(fileBShared, "Dir B Shared Content (Different)");
+
+            // 2. Create archive with multiple identical folder roots
+            var archiveEngine = new ArchiveEngine();
+            string zipPath = await archiveEngine.CreateArchiveAsync(
+                dstDir,
+                "MultiRootManifestProfile",
+                new[] { dirA, dirB },
+                "snap1",
+                progress: null,
+                cancellationToken: default,
+                profileId: "profile-123");
+
+            Assert(File.Exists(zipPath), "Archive file must be created");
+
+            // 3. Inspect zip and verify .manifest.json exists and is valid
+            using (var zip = ZipFile.OpenRead(zipPath))
+            {
+                var manifestEntry = zip.GetEntry(".manifest.json");
+                Assert(manifestEntry != null, ".manifest.json must be present in archive root");
+
+                using var stream = manifestEntry.Open();
+                var manifest = await JsonSerializer.DeserializeAsync<SnapshotManifest>(stream);
+                Assert(manifest != null, "Manifest must deserialize successfully");
+                Assert(manifest.Version == 1, "Manifest version should be 1");
+                Assert(manifest.ProfileId == "profile-123", "Manifest profileId must match");
+                Assert(manifest.ProfileName == "MultiRootManifestProfile", "Manifest profileName must match");
+                Assert(manifest.Sources.Count == 2, $"Manifest should have 2 sources, got {manifest.Sources.Count}");
+
+                Assert(manifest.Sources[0].Key == "src_0", "Source 0 key should be src_0");
+                Assert(manifest.Sources[0].DisplayName == "data", "Source 0 displayName should be data");
+                Assert(manifest.Sources[0].OriginalPath == Path.GetFullPath(dirA), "Source 0 path mismatch");
+
+                Assert(manifest.Sources[1].Key == "src_1", "Source 1 key should be src_1");
+                Assert(manifest.Sources[1].DisplayName == "data", "Source 1 displayName should be data");
+                Assert(manifest.Sources[1].OriginalPath == Path.GetFullPath(dirB), "Source 1 path mismatch");
+
+                // Verify internal entry paths
+                var entryNames = zip.Entries.Select(e => e.FullName).ToList();
+                Assert(entryNames.Contains("src_0/file1.txt"), "Should contain 'src_0/file1.txt'");
+                Assert(entryNames.Contains("src_0/shared.txt"), "Should contain 'src_0/shared.txt'");
+                Assert(entryNames.Contains("src_1/file2.txt"), "Should contain 'src_1/file2.txt'");
+                Assert(entryNames.Contains("src_1/shared.txt"), "Should contain 'src_1/shared.txt'");
+            }
+
+            // 4. Test Profile-based Restore: Disambiguation without collisions
+            var restoreService = new RestoreService();
+            var profile = new BackupProfile
+            {
+                Id = "profile-123",
+                Name = "MultiRootManifestProfile",
+                DestinationPath = dstDir,
+                SourcePaths = new List<string> { dirA, dirB }
+            };
+
+            // Corrupt or delete original files
+            File.Delete(fileA1);
+            await File.WriteAllTextAsync(fileAShared, "Corrupted A");
+            File.Delete(fileB2);
+            await File.WriteAllTextAsync(fileBShared, "Corrupted B");
+
+            var restoreResult = await restoreService.RestoreSnapshotAsync(
+                zipPath,
+                profile,
+                _ => Task.FromResult(OverwriteDecision.Yes));
+
+            Assert(restoreResult.Success, "Restore to profile should succeed");
+            Assert(restoreResult.RestoredCount == 4, $"Expected 4 restored files, got {restoreResult.RestoredCount}");
+
+            // Verify both directories were restored to their exact original contents
+            Assert(File.ReadAllText(fileA1) == "Dir A File 1 Content", "fileA1 must match original content");
+            Assert(File.ReadAllText(fileAShared) == "Dir A Shared Content", "fileAShared must not be overwritten by dirB");
+            Assert(File.ReadAllText(fileB2) == "Dir B File 2 Content", "fileB2 must match original content");
+            Assert(File.ReadAllText(fileBShared) == "Dir B Shared Content (Different)", "fileBShared must not be overwritten by dirA");
+
+            // Ensure .manifest.json was NOT extracted to disk as a restored file
+            Assert(!File.Exists(Path.Combine(dirA, ".manifest.json")), ".manifest.json must not be extracted to dirA");
+            Assert(!File.Exists(Path.Combine(dirB, ".manifest.json")), ".manifest.json must not be extracted to dirB");
+
+            // 5. Test Custom Directory Restore: Disambiguated friendly folder names
+            var customRestoreResult = await restoreService.RestoreSnapshotAsync(
+                zipPath,
+                restoreTargetDir,
+                _ => Task.FromResult(OverwriteDecision.Yes));
+
+            Assert(customRestoreResult.Success, "Restore to custom directory should succeed");
+            Assert(customRestoreResult.RestoredCount == 4, $"Expected 4 files restored to custom directory, got {customRestoreResult.RestoredCount}");
+
+            // Both sources have DisplayName "data", so they should be disambiguated as "data (src_0)" and "data (src_1)"
+            string customA_Shared = Path.Combine(restoreTargetDir, "data (src_0)", "shared.txt");
+            string customB_Shared = Path.Combine(restoreTargetDir, "data (src_1)", "shared.txt");
+            Assert(File.Exists(customA_Shared), $"Disambiguated folder data (src_0) must exist at {customA_Shared}");
+            Assert(File.Exists(customB_Shared), $"Disambiguated folder data (src_1) must exist at {customB_Shared}");
+            Assert(File.ReadAllText(customA_Shared) == "Dir A Shared Content", "Disambiguated custom A content mismatch");
+            Assert(File.ReadAllText(customB_Shared) == "Dir B Shared Content (Different)", "Disambiguated custom B content mismatch");
+            Assert(!File.Exists(Path.Combine(restoreTargetDir, ".manifest.json")), ".manifest.json must not be in custom target directory");
+
+            // 6. Test Backward Compatibility: Legacy archive without .manifest.json
+            string legacyZipPath = Path.Combine(dstDir, "legacy_archive.zip");
+            using (var zipStream = new FileStream(legacyZipPath, FileMode.Create))
+            using (var legacyZip = new ZipArchive(zipStream, ZipArchiveMode.Create))
+            {
+                var entryA = legacyZip.CreateEntry("dirA/legacyA.txt");
+                using (var sw = new StreamWriter(entryA.Open()))
+                {
+                    await sw.WriteAsync("Legacy Content A");
+                }
+
+                var entryB = legacyZip.CreateEntry("dirB/legacyB.txt");
+                using (var sw = new StreamWriter(entryB.Open()))
+                {
+                    await sw.WriteAsync("Legacy Content B");
+                }
+            }
+
+            string legacyTargetDir = Path.Combine(tempDir, "legacy_restored");
+            Directory.CreateDirectory(legacyTargetDir);
+
+            var legacyRestoreResult = await restoreService.RestoreSnapshotAsync(
+                legacyZipPath,
+                legacyTargetDir,
+                _ => Task.FromResult(OverwriteDecision.Yes));
+
+            Assert(legacyRestoreResult.Success, "Legacy restore should succeed");
+            Assert(legacyRestoreResult.RestoredCount == 2, $"Expected 2 legacy restored files, got {legacyRestoreResult.RestoredCount}");
+            Assert(File.ReadAllText(Path.Combine(legacyTargetDir, "dirA", "legacyA.txt")) == "Legacy Content A", "Legacy A content mismatch");
+            Assert(File.ReadAllText(Path.Combine(legacyTargetDir, "dirB", "legacyB.txt")) == "Legacy Content B", "Legacy B content mismatch");
         }
         finally
         {

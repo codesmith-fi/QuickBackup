@@ -151,7 +151,8 @@ public sealed class BackupController : IBackupController
                 profile.SourcePaths,
                 customLabel,
                 progressRelay,
-                linkedCts.Token).ConfigureAwait(false);
+                linkedCts.Token,
+                profile.Id).ConfigureAwait(false);
 
             // 5. Update profile snapshot and last run timestamp
             profile.LastSnapshot = currentSnapshot;

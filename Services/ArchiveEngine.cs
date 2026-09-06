@@ -6,6 +6,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -20,6 +21,11 @@ namespace QuickBackup.Services;
 public sealed class ArchiveEngine : IArchiveEngine
 {
     private const int BufferSize = 81920; // 80 KB buffer
+
+    private static readonly JsonSerializerOptions ManifestJsonOptions = new()
+    {
+        WriteIndented = true
+    };
 
     public Task<string> CreateBackupAsync(
         BackupProfile profile,
@@ -42,7 +48,8 @@ public sealed class ArchiveEngine : IArchiveEngine
             profile.SourcePaths,
             customLabel,
             progress,
-            cancellationToken);
+            cancellationToken,
+            profile.Id);
     }
 
     public Task<string> CreateArchiveAsync(
@@ -52,7 +59,18 @@ public sealed class ArchiveEngine : IArchiveEngine
         IProgress<BackupProgressInfo>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        return CreateArchiveAsync(destinationDirectory, profileName, sourcePaths, null, progress, cancellationToken);
+        return CreateArchiveAsync(destinationDirectory, profileName, sourcePaths, null, progress, cancellationToken, null);
+    }
+
+    public Task<string> CreateArchiveAsync(
+        string destinationDirectory,
+        string profileName,
+        IEnumerable<string> sourcePaths,
+        string? customLabel,
+        IProgress<BackupProgressInfo>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        return CreateArchiveAsync(destinationDirectory, profileName, sourcePaths, customLabel, progress, cancellationToken, null);
     }
 
     public async Task<string> CreateArchiveAsync(
@@ -60,8 +78,9 @@ public sealed class ArchiveEngine : IArchiveEngine
         string profileName,
         IEnumerable<string> sourcePaths,
         string? customLabel,
-        IProgress<BackupProgressInfo>? progress = null,
-        CancellationToken cancellationToken = default)
+        IProgress<BackupProgressInfo>? progress,
+        CancellationToken cancellationToken,
+        string? profileId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
         ArgumentNullException.ThrowIfNull(sourcePaths);
@@ -81,7 +100,7 @@ public sealed class ArchiveEngine : IArchiveEngine
         string tempZipPath = finalZipPath + ".tmp";
 
         // Collect files to archive and map to relative archive paths
-        var filesToArchive = ResolveFilesToArchive(sourcePaths);
+        var (filesToArchive, mappings) = ResolveFilesToArchive(sourcePaths);
 
         long totalBytes = 0;
         foreach (var item in filesToArchive)
@@ -130,7 +149,10 @@ public sealed class ArchiveEngine : IArchiveEngine
             {
                 using (var archive = new ZipArchive(fileStream, ZipArchiveMode.Create, leaveOpen: false))
                 {
-                    var addedEntries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var addedEntries = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ".manifest.json"
+                    };
 
                     foreach (var (fullPath, entryPath) in filesToArchive)
                     {
@@ -204,6 +226,27 @@ public sealed class ArchiveEngine : IArchiveEngine
                             TotalBytes = totalBytes
                         });
                     }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    var manifest = new SnapshotManifest
+                    {
+                        Version = 1,
+                        ProfileId = profileId ?? string.Empty,
+                        ProfileName = profileName,
+                        CreatedAtUtc = DateTime.UtcNow,
+                        Sources = mappings
+                    };
+
+                    var manifestEntry = archive.CreateEntry(".manifest.json", CompressionLevel.Optimal);
+                    await using (var manifestStream = manifestEntry.Open())
+                    {
+                        await JsonSerializer.SerializeAsync(
+                            manifestStream,
+                            manifest,
+                            ManifestJsonOptions,
+                            cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
 
@@ -258,25 +301,48 @@ public sealed class ArchiveEngine : IArchiveEngine
         }
     }
 
-    private static List<(string FullPath, string EntryPath)> ResolveFilesToArchive(IEnumerable<string> sourcePaths)
+    private static (List<(string FullPath, string EntryPath)> Files, List<SourceRootMapping> Mappings) ResolveFilesToArchive(IEnumerable<string> sourcePaths)
     {
-        var result = new List<(string FullPath, string EntryPath)>();
-        var sourceList = sourcePaths.Where(p => !string.IsNullOrWhiteSpace(p)).Select(Path.GetFullPath).ToList();
+        var files = new List<(string FullPath, string EntryPath)>();
+        var mappings = new List<SourceRootMapping>();
+        var sourceList = sourcePaths
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Select(Path.GetFullPath)
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+            .ToList();
 
-        bool multipleRoots = sourceList.Count > 1;
-
-        foreach (var root in sourceList)
+        for (int i = 0; i < sourceList.Count; i++)
         {
-            if (File.Exists(root))
-            {
-                string entryName = Path.GetFileName(root);
-                result.Add((root, entryName));
-            }
-            else if (Directory.Exists(root))
-            {
-                var dirInfo = new DirectoryInfo(root);
-                string rootPrefix = multipleRoots ? dirInfo.Name : string.Empty;
+            string root = sourceList[i];
+            string key = $"src_{i}";
+            bool isDir = Directory.Exists(root);
+            bool isFile = File.Exists(root);
 
+            string displayName = Path.GetFileName(root);
+            if (string.IsNullOrWhiteSpace(displayName))
+            {
+                displayName = Path.GetPathRoot(root)?.Trim(':', '\\', '/') ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(displayName))
+                {
+                    displayName = $"source_{i}";
+                }
+            }
+
+            mappings.Add(new SourceRootMapping
+            {
+                Key = key,
+                OriginalPath = root,
+                DisplayName = displayName,
+                IsDirectory = isDir || !isFile
+            });
+
+            if (isFile)
+            {
+                string entryName = $"{key}/{Path.GetFileName(root)}";
+                files.Add((root, entryName));
+            }
+            else if (isDir)
+            {
                 var options = new EnumerationOptions
                 {
                     RecurseSubdirectories = true,
@@ -287,16 +353,13 @@ public sealed class ArchiveEngine : IArchiveEngine
                 foreach (var file in Directory.EnumerateFiles(root, "*", options))
                 {
                     string relativePath = Path.GetRelativePath(root, file);
-                    string entryPath = string.IsNullOrEmpty(rootPrefix)
-                        ? relativePath
-                        : Path.Combine(rootPrefix, relativePath);
-
-                    result.Add((file, entryPath));
+                    string entryPath = $"{key}/{relativePath.Replace('\\', '/')}";
+                    files.Add((file, entryPath));
                 }
             }
         }
 
-        return result;
+        return (files, mappings);
     }
 
     private static readonly HashSet<char> CrossPlatformInvalidFileNameChars = new(

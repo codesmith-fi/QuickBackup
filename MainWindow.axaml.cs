@@ -55,6 +55,10 @@ public partial class MainWindow : Window
         Loaded += OnWindowLoaded;
         Closing += OnWindowClosing;
 
+        // Wire menu events
+        ExitMenuItem.Click += OnExitMenuItemClicked;
+        AboutMenuItem.Click += OnAboutMenuItemClicked;
+
         // Wire button events
         AddProfileButton.Click += OnAddProfileClicked;
         DeleteProfileButton.Click += OnDeleteProfileClicked;
@@ -104,6 +108,16 @@ public partial class MainWindow : Window
     private void OnWindowClosing(object? sender, WindowClosingEventArgs e)
     {
         _backupController.StopScheduler();
+    }
+
+    private void OnExitMenuItemClicked(object? sender, RoutedEventArgs e)
+    {
+        Close();
+    }
+
+    private async void OnAboutMenuItemClicked(object? sender, RoutedEventArgs e)
+    {
+        await AboutDialog.ShowAsync(this);
     }
 
     private void RefreshProfilesList()

@@ -11,9 +11,24 @@
         MinWidth="800" MinHeight="500"
         WindowStartupLocation="CenterScreen">
 
-    <Grid RowDefinitions="*,Auto">
+    <Grid RowDefinitions="Auto,*,Auto">
+        <!-- Top Menu Bar -->
+        <Border Grid.Row="0"
+                Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
+                BorderBrush="{DynamicResource SystemControlBackgroundBaseLowBrush}"
+                BorderThickness="0,0,0,1">
+            <Menu>
+                <MenuItem Header="_File">
+                    <MenuItem Name="ExitMenuItem" Header="E_xit" InputGesture="Alt+F4" />
+                </MenuItem>
+                <MenuItem Header="_Help">
+                    <MenuItem Name="AboutMenuItem" Header="_About" />
+                </MenuItem>
+            </Menu>
+        </Border>
+
         <!-- Main Top Content -->
-        <Grid Grid.Row="0" ColumnDefinitions="300,1,*">
+        <Grid Grid.Row="1" ColumnDefinitions="300,1,*">
             <!-- Left Sidebar: Profile List -->
             <Border Grid.Column="0"
                     Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
@@ -335,7 +350,7 @@
         </Grid>
 
         <!-- Bottom Activity & Progress Bar -->
-        <Border Grid.Row="1"
+        <Border Grid.Row="2"
                 Background="{DynamicResource SystemControlBackgroundAltHighBrush}"
                 BorderBrush="{DynamicResource SystemControlBackgroundBaseLowBrush}"
                 BorderThickness="0,1,0,0"
