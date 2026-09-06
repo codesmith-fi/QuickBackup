@@ -5,6 +5,7 @@
         mc:Ignorable="d"
         x:Class="QuickBackup.Views.ConfirmDialog"
         Title="Confirmation"
+        Icon="/Assets/app-icon.png"
         Width="460" Height="200"
         CanResize="False"
         WindowStartupLocation="CenterOwner"

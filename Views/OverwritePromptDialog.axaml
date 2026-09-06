@@ -5,6 +5,7 @@
         mc:Ignorable="d"
         x:Class="QuickBackup.Views.OverwritePromptDialog"
         Title="File Conflict"
+        Icon="/Assets/app-icon.png"
         Width="520" Height="250"
         CanResize="False"
         WindowStartupLocation="CenterOwner"

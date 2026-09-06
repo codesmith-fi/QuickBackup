@@ -5,6 +5,7 @@
         mc:Ignorable="d"
         x:Class="QuickBackup.Views.TextInputDialog"
         Title="Rename Snapshot"
+        Icon="/Assets/app-icon.png"
         Width="480" Height="230"
         CanResize="False"
         WindowStartupLocation="CenterOwner"
