@@ -24,6 +24,9 @@ public partial class MainWindow : Window
     private string? _activeRunningProfileId;
     private bool _isRestoring;
     private readonly DispatcherTimer _runInfoTimer;
+    private readonly IServiceManager? _serviceManager;
+    private readonly ProfileLocks _locks = new();
+    private bool _serviceActionRunning;
 
     public MainWindow()
         : this(CreateDefaultControllers())
@@ -46,7 +49,8 @@ public partial class MainWindow : Window
     {
     }
 
-    public MainWindow(IProfileController profileController, IBackupController backupController)
+    /// <param name="serviceManager">Null hides the background service controls.</param>
+    public MainWindow(IProfileController profileController, IBackupController backupController, IServiceManager? serviceManager = null)
     {
         InitializeComponent();
 
@@ -57,6 +61,13 @@ public partial class MainWindow : Window
         _runInfoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         _runInfoTimer.Tick += OnRunInfoTimerTick;
         _runInfoTimer.Start();
+
+        _serviceManager = serviceManager;
+        ServicePanel.IsVisible = _serviceManager != null;
+        InstallServiceButton.Click += async (_, _) => await RunServiceActionAsync("Installing", "installed", m => m.InstallAsync());
+        StartServiceButton.Click += async (_, _) => await RunServiceActionAsync("Starting", "started", m => m.StartAsync());
+        StopServiceButton.Click += async (_, _) => await RunServiceActionAsync("Stopping", "stopped", m => m.StopAsync());
+        UninstallServiceButton.Click += async (_, _) => await RunServiceActionAsync("Uninstalling", "uninstalled", m => m.UninstallAsync());
 
         Loaded += OnWindowLoaded;
         Closing += OnWindowClosing;
@@ -89,6 +100,8 @@ public partial class MainWindow : Window
 
     private async void OnWindowLoaded(object? sender, RoutedEventArgs e)
     {
+        _ = RefreshServiceStatusAsync();
+
         try
         {
             await _profileController.InitializeAsync();
@@ -117,8 +130,88 @@ public partial class MainWindow : Window
         _backupController.StopScheduler();
     }
 
+    private async Task RunServiceActionAsync(string doing, string done, Func<IServiceManager, Task> action)
+    {
+        if (_serviceManager == null || _serviceActionRunning)
+            return;
+
+        _serviceActionRunning = true;
+        SetServiceButtonsEnabled(false);
+        StatusLabel.Text = $"{doing} the background service...";
+
+        try
+        {
+            // Off the UI thread: stopping can take a while when a backup is running
+            await Task.Run(() => action(_serviceManager));
+            StatusLabel.Text = $"Background service {done}.";
+        }
+        catch (Exception ex)
+        {
+            StatusLabel.Text = $"{doing} the background service failed: {ex.Message}";
+        }
+        finally
+        {
+            _serviceActionRunning = false;
+            SetServiceButtonsEnabled(true);
+            await RefreshServiceStatusAsync();
+        }
+    }
+
+    private void SetServiceButtonsEnabled(bool enabled)
+    {
+        InstallServiceButton.IsEnabled = enabled;
+        StartServiceButton.IsEnabled = enabled;
+        StopServiceButton.IsEnabled = enabled;
+        UninstallServiceButton.IsEnabled = enabled;
+    }
+
+    private async Task RefreshServiceStatusAsync()
+    {
+        if (_serviceManager == null || _serviceActionRunning)
+            return;
+
+        ServiceStatus status;
+        bool daemonRunning;
+        try
+        {
+            status = await Task.Run(() => _serviceManager.GetStatusAsync());
+            daemonRunning = _locks.IsServiceRunning();
+        }
+        catch (Exception ex)
+        {
+            status = new ServiceStatus(ServiceState.Unavailable, ex.Message);
+            daemonRunning = false;
+        }
+
+        string text = status.State switch
+        {
+            ServiceState.NotInstalled => "Background service: Not installed. Scheduled backups run only while this window is open.",
+            ServiceState.Running => "Background service: Running. It runs the scheduled backups, also when this window is closed.",
+            ServiceState.Stopped => "Background service: Stopped",
+            ServiceState.Failed => $"Background service: Failed ({status.Detail}). See: journalctl --user -u quickbackup",
+            _ => $"Background service: Unavailable. {status.Detail}"
+        };
+
+        // A daemon started by hand also takes over the schedule
+        if (status.State != ServiceState.Running && daemonRunning)
+        {
+            text += " Another QuickBackup daemon is running the schedule.";
+        }
+
+        ServiceStatusTextBlock.Text = text;
+
+        bool installed = status.State is ServiceState.Running or ServiceState.Stopped or ServiceState.Failed;
+        InstallServiceButton.IsVisible = status.State == ServiceState.NotInstalled;
+        StartServiceButton.IsVisible = status.State is ServiceState.Stopped or ServiceState.Failed;
+        // A failed service may be waiting to restart, which Stop ends
+        StopServiceButton.IsVisible = status.State is ServiceState.Running or ServiceState.Failed;
+        UninstallServiceButton.IsVisible = installed;
+    }
+
     private void OnRunInfoTimerTick(object? sender, EventArgs e)
     {
+        _ = RefreshServiceStatusAsync();
+
         if (_selectedProfile == null || _isCreatingNewProfile || _backupController.IsBackupRunning(_selectedProfile.Id))
             return;
 

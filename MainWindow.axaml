@@ -355,7 +355,28 @@
                 BorderBrush="{DynamicResource SystemControlBackgroundBaseLowBrush}"
                 BorderThickness="0,1,0,0"
                 Padding="16,10">
-            <Grid RowDefinitions="Auto,Auto">
+            <Grid RowDefinitions="Auto,Auto,Auto">
+                <!-- Background Service (only where installing it is supported) -->
+                <Grid Name="ServicePanel"
+                      Grid.Row="2"
+                      ColumnDefinitions="*,Auto"
+                      Margin="0,10,0,0"
+                      IsVisible="False">
+                    <TextBlock Name="ServiceStatusTextBlock"
+                               Grid.Column="0"
+                               FontSize="12"
+                               TextTrimming="CharacterEllipsis"
+                               ToolTip.Tip="{Binding $self.Text}"
+                               VerticalAlignment="Center"
+                               Foreground="{DynamicResource SystemControlForegroundBaseMediumBrush}" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                        <Button Name="InstallServiceButton" Content="Install Background Service" Padding="12,4" />
+                        <Button Name="StartServiceButton" Content="Start" Padding="12,4" />
+                        <Button Name="StopServiceButton" Content="Stop" Padding="12,4" />
+                        <Button Name="UninstallServiceButton" Content="Uninstall" Padding="12,4" />
+                    </StackPanel>
+                </Grid>
+
                 <Grid Grid.Row="0" ColumnDefinitions="*,Auto">
                     <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                         <TextBlock Name="StatusLabel"

@@ -197,6 +197,14 @@ dotnet run -- --daemon    # keep running them until stopped (Ctrl+C or SIGTERM)
 * After a failed run the next tries come 1, 2, 4, 8, 16 and 32 minutes later, then hourly. Editing the profile or running it manually tries at once.
 * Lock files and the log (`logs/quickbackup.log`) are in `%LOCALAPPDATA%\QuickBackup` on Windows and `~/.local/share/QuickBackup` on Linux.
 
+### Background Service (Linux)
+**Install Background Service** at the bottom of the window makes the daemon a `systemd --user` service that starts at login, so scheduled backups run without the window. No `sudo` is needed. The same place shows its state and has Start, Stop and Uninstall.
+
+* The service runs the program it was installed from. Put the executable where it will stay before installing; after moving it, uninstall and install again. After replacing it with a new version, press Stop and Start.
+* Stop lasts until the next login. Uninstall removes the service for good.
+* The unit is `~/.config/systemd/user/quickbackup.service`; its output is in `journalctl --user -u quickbackup`.
+* User services stop when you log out. To keep backups running then, enable lingering with `loginctl enable-linger`.
+
 ### Running the Automated Test Suite
 Execute the embedded verification test suite covering models, atomic storage, diff engine, archive engine, controllers, schedulers, and snapshot inspectors:
 ```bash
