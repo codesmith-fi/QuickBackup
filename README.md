@@ -205,6 +205,14 @@ dotnet run -- --daemon    # keep running them until stopped (Ctrl+C or SIGTERM)
 * The unit is `~/.config/systemd/user/quickbackup.service`; its output is in `journalctl --user -u quickbackup`.
 * User services stop when you log out. To keep backups running then, enable lingering with `loginctl enable-linger`.
 
+### Background Service (Windows)
+**Install Background Service** creates a Task Scheduler task, `QuickBackup (<user name>)`, that runs the daemon when you log on. No administrator rights are needed. The same place shows its state and has Start, Stop and Uninstall.
+
+* The task runs the program it was installed from. Put `QuickBackup.exe` where it will stay before installing; after moving it, press Uninstall and Install again.
+* Windows does not let a running program be replaced. Before updating, press Stop and close the window; after replacing the file, press Start.
+* Stop lasts until the next logon. Uninstall removes the task for good.
+* The daemon runs only while you are logged on. Its log is `%LOCALAPPDATA%\QuickBackup\logs\quickbackup.log`.
+
 ### Running the Automated Test Suite
 Execute the embedded verification test suite covering models, atomic storage, diff engine, archive engine, controllers, schedulers, and snapshot inspectors:
 ```bash
@@ -218,7 +226,7 @@ You can use the provided `Makefile` to quickly build and package binaries into `
 make linux        # Builds Linux standalone binary (dist/linux/QuickBackup)
 make win          # Builds Windows standalone executable (dist/windows/QuickBackup.exe)
 make package-all  # Cleans and builds both Linux and Windows distribution packages
-make test         # Runs the 14-test verification suite
+make test         # Runs the verification test suite
 make clean        # Cleans dist/, bin/, and obj/ directories
 ```
 

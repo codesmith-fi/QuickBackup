@@ -74,6 +74,7 @@ public static class EngineTestRunner
         await RunTest("Retry Delay Grows After Failures", TestRetryBackoff);
         await RunTest("Background Runner Picks Up Profile Changes and Logs", TestBackgroundRunner);
         await RunTest("Systemd Service Install, Status and Uninstall", TestSystemdServiceManager);
+        await RunTest("Windows Task Install, Status and Uninstall", TestWindowsTaskServiceManager);
 
         Console.WriteLine("==================================================");
         Console.WriteLine($"Results: {passed} passed, {failed} failed.");
@@ -1589,6 +1590,14 @@ public static class EngineTestRunner
             using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
             Assert(await runner.RunDaemonAsync(TimeSpan.FromMilliseconds(50), stop.Token) == 0, "The daemon should stop cleanly");
             Assert(!locks.IsServiceRunning(), "A stopped daemon releases its lock");
+
+            // A stop request ends the daemon too; one left over from before does not
+            locks.RequestServiceStop();
+            var daemon = runner.RunDaemonAsync(TimeSpan.FromMilliseconds(50), CancellationToken.None);
+            await Task.Delay(800);
+            Assert(!daemon.IsCompleted, "A stale stop request is ignored");
+            locks.RequestServiceStop();
+            Assert(await daemon.WaitAsync(TimeSpan.FromSeconds(5)) == 0, "A stop request should end the daemon");
         }
         finally
         {
@@ -1649,6 +1658,91 @@ public static class EngineTestRunner
         finally
         {
             SafeDeleteDirectory(unitDir);
+        }
+    }
+
+    private static async Task TestWindowsTaskServiceManager()
+    {
+        string lockDir = Path.Combine(Path.GetTempPath(), "qb_test_schtasks_" + Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            // Stands in for schtasks, so the test never touches the real Task Scheduler.
+            // "daemon" is the lock the started task would hold.
+            var locks = new ProfileLocks(lockDir);
+            var calls = new List<string>();
+            bool installed = false;
+            bool obeysStopRequest = true;
+            IDisposable? daemon = null;
+            var manager = new WindowsTaskServiceManager(
+                (arguments, unused) =>
+                {
+                    calls.Add(arguments[0]);
+                    int exitCode = 0;
+                    switch (arguments[0])
+                    {
+                        case "/Query":
+                            exitCode = installed ? 0 : 1;
+                            break;
+                        case "/Create":
+                            Assert(File.ReadAllText(arguments[4]).Contains("--daemon"), "The task must run the daemon");
+                            installed = true;
+                            break;
+                        case "/Run":
+                            daemon ??= locks.TryAcquireService();
+                            if (obeysStopRequest)
+                            {
+                                _ = Task.Run(async () =>
+                                {
+                                    while (!locks.IsServiceStopRequested()) await Task.Delay(20);
+                                    daemon?.Dispose();
+                                    daemon = null;
+                                });
+                            }
+                            break;
+                        case "/End":
+                            daemon?.Dispose();
+                            daemon = null;
+                            break;
+                        case "/Delete":
+                            installed = false;
+                            break;
+                    }
+
+                    return Task.FromResult(new CommandResult(exitCode, "", ""));
+                },
+                locks,
+                "S-1-5-21-1",
+                startTimeout: TimeSpan.FromSeconds(5),
+                stopTimeout: TimeSpan.FromSeconds(2));
+
+            Assert((await manager.GetStatusAsync()).State == ServiceState.NotInstalled, "A failed query means not installed");
+
+            await manager.InstallAsync();
+            Assert((await manager.GetStatusAsync()).State == ServiceState.Running, "A held daemon lock means running");
+
+            calls.Clear();
+            await manager.StopAsync();
+            Assert((await manager.GetStatusAsync()).State == ServiceState.Stopped, "A free daemon lock means stopped");
+            Assert(!calls.Contains("/End") && !locks.IsServiceStopRequested(), "An answering daemon is not killed");
+
+            obeysStopRequest = false;
+            await manager.StartAsync();
+            calls.Clear();
+            await manager.UninstallAsync();
+            Assert(calls.Contains("/End"), "A daemon that does not answer is killed");
+            Assert(calls[^1] == "/Delete" && !installed, "Uninstall must remove the task");
+
+            var task = WindowsTaskServiceManager.BuildTask(new[] { @"C:\Tools & Apps\QuickBackup.exe", "--daemon" }, "S-1-5-21-1");
+            var ns = task.Root!.Name.Namespace;
+            Assert(task.Descendants(ns + "LogonTrigger").Single().Element(ns + "UserId")!.Value == "S-1-5-21-1", "The logon trigger is for the user only");
+            Assert(task.Descendants(ns + "RunLevel").Single().Value == "LeastPrivilege", "No elevation");
+            Assert(task.Descendants(ns + "ExecutionTimeLimit").Single().Value == "PT0S", "No time limit");
+            Assert(task.Descendants(ns + "Arguments").Single().Value == "--daemon", "Arguments of the daemon");
+        }
+        finally
+        {
+            SafeDeleteDirectory(lockDir);
         }
     }
 

@@ -40,6 +40,25 @@ public sealed class ProfileLocks
         return probe == null;
     }
 
+    // A stop request for the daemon, for where it cannot be signalled (Windows)
+    private string StopRequestPath => Path.Combine(_directory, ServiceLockName + ".stop");
+
+    public void RequestServiceStop()
+    {
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(StopRequestPath, "");
+    }
+
+    public bool IsServiceStopRequested() => File.Exists(StopRequestPath);
+
+    public void ClearServiceStopRequest()
+    {
+        if (File.Exists(StopRequestPath))
+        {
+            File.Delete(StopRequestPath);
+        }
+    }
+
     private IDisposable? TryAcquire(string name)
     {
         Directory.CreateDirectory(_directory);
