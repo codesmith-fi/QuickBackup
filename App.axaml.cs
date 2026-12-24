@@ -35,12 +35,21 @@ public partial class App : Application
             desktop.MainWindow = new MainWindow(
                 _profileController,
                 _backupController,
-                // Windows gets its own implementation (scheduled task)
-                OperatingSystem.IsLinux() ? new SystemdServiceManager() : null);
+                CreateServiceManager());
             desktop.Exit += OnExit;
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    private static IServiceManager? CreateServiceManager()
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            return new SystemdServiceManager();
+        }
+
+        return OperatingSystem.IsWindows() ? new WindowsTaskServiceManager() : null;
     }
 
     private void OnExit(object? sender, ControlledApplicationLifetimeExitEventArgs e)

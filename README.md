@@ -1,12 +1,12 @@
 # QuickBackup
 
 [![Build & Release](https://github.com/codesmith-fi/QuickBackup/actions/workflows/release.yml/badge.svg)](https://github.com/codesmith-fi/QuickBackup/actions/workflows/release.yml)
-[![.NET 9](https://img.shields.io/badge/.NET-9.0-512BD4?style=flat&logo=dotnet)](https://dotnet.microsoft.com/)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat&logo=dotnet)](https://dotnet.microsoft.com/)
 [![Avalonia UI](https://img.shields.io/badge/Avalonia-12.1.2-8B5CF6?style=flat&logo=avalonia)](https://avaloniaui.net/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D4?style=flat)](#)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE.md)
 
-**QuickBackup** is a lightweight, high-performance, cross-platform backup utility built with **C# / .NET 9** and **Avalonia UI**. It empowers users to define custom, independent backup profiles that periodically inspect configured directories and files, automatically generating self-contained, timestamped `.zip` archives whenever modifications are detected.
+**QuickBackup** is a lightweight, high-performance, cross-platform backup utility built with **C# / .NET 10** and **Avalonia UI**. It empowers users to define custom, independent backup profiles that periodically inspect configured directories and files, automatically generating self-contained, timestamped `.zip` archives whenever modifications are detected.
 
 ---
 
@@ -156,7 +156,7 @@ QuickBackup/
 ├── MainWindow.axaml                 # Main multi-pane UI layout
 ├── MainWindow.axaml.cs              # Main window code-behind & event wiring
 ├── Program.cs                       # Application entry point & test hook
-├── QuickBackup.csproj               # .NET 9 project configuration
+├── QuickBackup.csproj               # .NET 10 project configuration
 ├── Directory.Build.targets          # Sandbox & build telemetry overrides
 └── README.md                        # Project documentation
 ```
@@ -166,7 +166,7 @@ QuickBackup/
 ## Getting Started
 
 ### Prerequisites
-* [.NET 9.0 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) or newer installed on your machine.
+* [.NET 10.0 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) or newer installed on your machine.
 
 ### Building the Project
 Clone the repository and build using the .NET CLI:
@@ -205,6 +205,14 @@ dotnet run -- --daemon    # keep running them until stopped (Ctrl+C or SIGTERM)
 * The unit is `~/.config/systemd/user/quickbackup.service`; its output is in `journalctl --user -u quickbackup`.
 * User services stop when you log out. To keep backups running then, enable lingering with `loginctl enable-linger`.
 
+### Background Service (Windows)
+**Install Background Service** creates a Task Scheduler task, `QuickBackup (<user name>)`, that runs the daemon when you log on. No administrator rights are needed. The same place shows its state and has Start, Stop and Uninstall.
+
+* The task runs the program it was installed from. Put `QuickBackup.exe` where it will stay before installing; after moving it, press Uninstall and Install again.
+* Windows does not let a running program be replaced. Before updating, press Stop and close the window; after replacing the file, press Start.
+* Stop lasts until the next logon. Uninstall removes the task for good.
+* The daemon runs only while you are logged on. Its log is `%LOCALAPPDATA%\QuickBackup\logs\quickbackup.log`.
+
 ### Running the Automated Test Suite
 Execute the embedded verification test suite covering models, atomic storage, diff engine, archive engine, controllers, schedulers, and snapshot inspectors:
 ```bash
@@ -218,7 +226,7 @@ You can use the provided `Makefile` to quickly build and package binaries into `
 make linux        # Builds Linux standalone binary (dist/linux/QuickBackup)
 make win          # Builds Windows standalone executable (dist/windows/QuickBackup.exe)
 make package-all  # Cleans and builds both Linux and Windows distribution packages
-make test         # Runs the 14-test verification suite
+make test         # Runs the verification test suite
 make clean        # Cleans dist/, bin/, and obj/ directories
 ```
 

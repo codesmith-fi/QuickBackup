@@ -4,7 +4,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -76,7 +75,7 @@ public sealed class SystemdServiceManager : IServiceManager
 
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temporary = path + ".tmp";
-        await File.WriteAllTextAsync(temporary, BuildUnit(CurrentCommand(), environment), cancellationToken).ConfigureAwait(false);
+        await File.WriteAllTextAsync(temporary, BuildUnit(ServiceCommand.Daemon(), environment), cancellationToken).ConfigureAwait(false);
         File.Move(temporary, path, overwrite: true);
 
         await RunAsync(cancellationToken, "daemon-reload").ConfigureAwait(false);
@@ -140,21 +139,6 @@ public sealed class SystemdServiceManager : IServiceManager
         }
 
         return "\"" + value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("%", "%%") + "\"";
-    }
-
-    private static string[] CurrentCommand()
-    {
-        string program = Environment.ProcessPath
-            ?? throw new InvalidOperationException("The location of the QuickBackup program could not be determined.");
-
-        // Started as "dotnet QuickBackup.dll": the service needs the library too
-        if (Path.GetFileNameWithoutExtension(program) == "dotnet")
-        {
-            string library = Path.Combine(AppContext.BaseDirectory, Assembly.GetExecutingAssembly().GetName().Name + ".dll");
-            return new[] { program, library, "--daemon" };
-        }
-
-        return new[] { program, "--daemon" };
     }
 
     private async Task<string> GetUnitPathAsync(CancellationToken cancellationToken)

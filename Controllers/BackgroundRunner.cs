@@ -84,7 +84,7 @@ public sealed class BackgroundRunner
         return results.Any(r => !r.Success && !r.IsBusy && !r.IsCancelled) ? 1 : 0;
     }
 
-    /// <summary>Runs due profiles until cancelled. Only one daemon can run at a time.</summary>
+    /// <summary>Runs due profiles until cancelled or asked to stop. Only one daemon can run at a time.</summary>
     public async Task<int> RunDaemonAsync(TimeSpan tick, CancellationToken cancellationToken)
     {
         IDisposable? serviceLock = null;
@@ -108,14 +108,19 @@ public sealed class BackgroundRunner
 
         using (serviceLock)
         {
+            // A request left over from an earlier daemon is not meant for this one
+            _locks.ClearServiceStopRequest();
             _log.Info("Daemon started.");
+
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var watcher = WatchForStopRequestAsync(stop);
 
             try
             {
-                while (!cancellationToken.IsCancellationRequested)
+                while (!stop.IsCancellationRequested)
                 {
-                    await StartDueAsync(cancellationToken).ConfigureAwait(false);
-                    await Task.Delay(tick, cancellationToken).ConfigureAwait(false);
+                    await StartDueAsync(stop.Token).ConfigureAwait(false);
+                    await Task.Delay(tick, stop.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
@@ -125,10 +130,29 @@ public sealed class BackgroundRunner
 
             // Cancelled backups remove their partial archives before the process ends
             await Task.WhenAll(_running.Values).ConfigureAwait(false);
+            stop.Cancel();
+            await watcher.ConfigureAwait(false);
             _log.Info("Daemon stopped.");
         }
 
         return 0;
+    }
+
+    private async Task WatchForStopRequestAsync(CancellationTokenSource stop)
+    {
+        try
+        {
+            while (!_locks.IsServiceStopRequested())
+            {
+                await Task.Delay(500, stop.Token).ConfigureAwait(false);
+            }
+
+            stop.Cancel();
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped some other way
+        }
     }
 
     /// <summary>Starts a backup for each due profile. Returns null if the profiles could not be read.</summary>
