@@ -82,6 +82,9 @@ classDiagram
   * Displays archive count, total disk usage, formatted file sizes (KB/MB/GB), and timestamps sorted newest-to-oldest.
   * Integrated **"Open in File Manager"** button that reveals the folder in the native OS file explorer (`xdg-open` on Linux, `explorer.exe` on Windows, `open` on macOS).
 
+* **Background Service:**
+  * Scheduled backups can run from login without the window, installed from the application without administrator rights on Linux and Windows. See [Background Service](#background-service).
+
 * **Headless & CLI Friendly:**
   * Profile settings (`profiles.json`) and per-profile run state (`state/<profile id>.json`) persist as human-readable JSON in the user's configuration folder, allowing manual editing without the GUI: `~/.config/QuickBackup` on Linux, `%APPDATA%\QuickBackup` on Windows.
   * A `profiles.json` found next to the executable (used by v1.2.0 and earlier) is migrated on first start and kept as `profiles.json.migrated`.
@@ -197,21 +200,41 @@ dotnet run -- --daemon    # keep running them until stopped (Ctrl+C or SIGTERM)
 * After a failed run the next tries come 1, 2, 4, 8, 16 and 32 minutes later, then hourly. Editing the profile or running it manually tries at once.
 * Lock files and the log (`logs/quickbackup.log`) are in `%LOCALAPPDATA%\QuickBackup` on Windows and `~/.local/share/QuickBackup` on Linux.
 
-### Background Service (Linux)
-**Install Background Service** at the bottom of the window makes the daemon a `systemd --user` service that starts at login, so scheduled backups run without the window. No `sudo` is needed. The same place shows its state and has Start, Stop and Uninstall.
+### Background Service
+The background service runs your scheduled backups without the window: it starts when you log in and keeps going after you close QuickBackup. It is installed for your user only, so no administrator rights or `sudo` are needed. On Linux it is a `systemd --user` service, on Windows a Task Scheduler task.
 
-* The service runs the program it was installed from. Put the executable where it will stay before installing; after moving it, uninstall and install again. After replacing it with a new version, press Stop and Start.
-* Stop lasts until the next login. Uninstall removes the service for good.
-* The unit is `~/.config/systemd/user/quickbackup.service`; its output is in `journalctl --user -u quickbackup`.
+#### Install
+1. Put the `QuickBackup` executable (`QuickBackup.exe` on Windows) in the folder where it will stay, for example `~/Tools` or `%LOCALAPPDATA%\Programs\QuickBackup`. The service runs the program it was installed from.
+2. Start QuickBackup and create your backup profiles.
+3. Press **Install Background Service** at the bottom of the window. The service is started right away.
+4. The status next to the button should say **Running**. You can now close the window.
+
+#### Control
+The bottom of the window shows the state of the service and the actions that fit it:
+
+| Action | Effect |
+| --- | --- |
+| **Start** | Starts a stopped or failed service. |
+| **Stop** | Stops it until you press Start or log in again. A running backup is cancelled. |
+| **Uninstall** | Stops the service and removes it. Profiles and backups are kept. |
+
+Profiles you add or change are picked up by the running service without a restart. While it is not running, scheduled backups run only while the window is open.
+
+#### Update or move the program
+* **Update:** press **Stop**, close the window, replace the executable, start QuickBackup again and press **Start**. Windows does not let a running program be replaced.
+* **Move:** press **Uninstall**, move the executable, start it from the new place and press **Install Background Service**.
+
+#### Linux details
+* The unit is `~/.config/systemd/user/quickbackup.service`.
+* See what it has done with `journalctl --user -u quickbackup`, or check it with `systemctl --user status quickbackup`.
 * User services stop when you log out. To keep backups running then, enable lingering with `loginctl enable-linger`.
 
-### Background Service (Windows)
-**Install Background Service** creates a Task Scheduler task, `QuickBackup (<user name>)`, that runs the daemon when you log on. No administrator rights are needed. The same place shows its state and has Start, Stop and Uninstall.
+#### Windows details
+* The task is named `QuickBackup (<user name>)` and is visible in Task Scheduler.
+* It runs only while you are logged on.
 
-* The task runs the program it was installed from. Put `QuickBackup.exe` where it will stay before installing; after moving it, press Uninstall and Install again.
-* Windows does not let a running program be replaced. Before updating, press Stop and close the window; after replacing the file, press Start.
-* Stop lasts until the next logon. Uninstall removes the task for good.
-* The daemon runs only while you are logged on. Its log is `%LOCALAPPDATA%\QuickBackup\logs\quickbackup.log`.
+#### When something goes wrong
+The log is `%LOCALAPPDATA%\QuickBackup\logs\quickbackup.log` on Windows and `~/.local/share/QuickBackup/logs/quickbackup.log` on Linux. If the status says **Failed** or **Unavailable**, the text after it tells why.
 
 ### Running the Automated Test Suite
 Execute the embedded verification test suite covering models, atomic storage, diff engine, archive engine, controllers, schedulers, and snapshot inspectors:
