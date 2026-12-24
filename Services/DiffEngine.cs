@@ -26,9 +26,11 @@ public sealed class DiffEngine : IDiffEngine
     public Dictionary<string, FileMetadata> ScanSources(IEnumerable<string> sourcePaths)
     {
         ArgumentNullException.ThrowIfNull(sourcePaths);
+        var sources = new List<string>(sourcePaths);
+        SourcePathCheck.EnsureAllExist(sources);
         var snapshot = new Dictionary<string, FileMetadata>(PathComparer);
 
-        foreach (var rawPath in sourcePaths)
+        foreach (var rawPath in sources)
         {
             if (string.IsNullOrWhiteSpace(rawPath))
                 continue;

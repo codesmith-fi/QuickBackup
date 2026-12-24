@@ -51,6 +51,9 @@ public static class EngineTestRunner
         await RunTest("FileMetadata Equality and Serialization", TestFileMetadata);
         await RunTest("AppConfiguration and BackupProfile JSON Serialization", TestConfigurationSerialization);
         await RunTest("ProfileStorageService Atomic Save and Load", TestProfileStorageService);
+        await RunTest("Settings and Run State Are Stored Separately", TestSettingsAndRunStateSeparation);
+        await RunTest("Legacy profiles.json Migration", TestLegacyMigration);
+        await RunTest("Missing Source Stops the Backup", TestMissingSourceStopsBackup);
         await RunTest("DiffEngine Snapshot Scanning and Change Detection", TestDiffEngine);
         await RunTest("ArchiveEngine Zip Creation and Structure Preservation", TestArchiveEngineCreation);
         await RunTest("ArchiveEngine Multiple Sources and Sanitization", TestArchiveEngineMultipleSourcesAndSanitization);
@@ -168,6 +171,131 @@ public static class EngineTestRunner
         finally
         {
             SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static async Task TestSettingsAndRunStateSeparation()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "qb_test_state_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string storageFile = Path.Combine(tempDir, "profiles.json");
+            var controller = new ProfileController(new ProfileStorageService(storageFile));
+            await controller.InitializeAsync();
+            var profile = await controller.CreateProfileAsync("Split", tempDir, 15, new[] { tempDir });
+            string settingsBefore = await File.ReadAllTextAsync(storageFile);
+
+            // A second instance stands in for another process editing settings meanwhile
+            var other = new ProfileController(new ProfileStorageService(storageFile));
+            await other.InitializeAsync();
+            var edited = other.GetProfileById(profile.Id)!;
+            edited.IntervalMinutes = 99;
+            await other.UpdateProfileAsync(edited);
+            string settingsEdited = await File.ReadAllTextAsync(storageFile);
+
+            profile.LastRunUtc = DateTime.UtcNow;
+            profile.LastSnapshot = new Dictionary<string, FileMetadata> { ["/a"] = new FileMetadata("/a", 1, DateTime.UtcNow) };
+            await controller.UpdateRunStateAsync(profile);
+
+            Assert(await File.ReadAllTextAsync(storageFile) == settingsEdited, "Recording a run must not rewrite settings");
+            Assert(!settingsBefore.Contains("LastSnapshot") && !settingsBefore.Contains("LastRunUtc"), "Settings must not hold run state");
+
+            string stateFile = Path.Combine(tempDir, "state", profile.Id + ".json");
+            var reloaded = (await new ProfileStorageService(storageFile).LoadAsync()).Profiles[0];
+            Assert(reloaded.IntervalMinutes == 99, "The other instance's edit must survive");
+            Assert(reloaded.LastRunUtc.HasValue && reloaded.LastSnapshot.ContainsKey("/a"), "Run state should be reloaded");
+
+            await File.WriteAllTextAsync(stateFile, "{ damaged");
+            var damaged = (await new ProfileStorageService(storageFile).LoadAsync()).Profiles[0];
+            Assert(damaged.LastSnapshot.Count == 0, "A damaged state file should be treated as no state");
+
+            await controller.DeleteProfileAsync(profile.Id);
+            Assert(!File.Exists(stateFile), "Deleting a profile should delete its state");
+
+            await controller.UpdateRunStateAsync(profile);
+            Assert(!File.Exists(stateFile), "A run finishing after deletion must not recreate state");
+            Assert(controller.Profiles.Count == 0, "A run finishing after deletion must not restore the profile");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static async Task TestLegacyMigration()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "qb_test_migrate_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            string legacyFile = Path.Combine(tempDir, "app", "profiles.json");
+            string storageFile = Path.Combine(tempDir, "config", "profiles.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(legacyFile)!);
+
+            var old = new AppConfiguration();
+            old.Profiles.Add(new BackupProfile
+            {
+                Name = "Old",
+                DestinationPath = tempDir,
+                SourcePaths = new List<string> { tempDir },
+                LastRunUtc = DateTime.UtcNow,
+                LastSnapshot = new Dictionary<string, FileMetadata> { ["/a"] = new FileMetadata("/a", 1, DateTime.UtcNow) }
+            });
+            await File.WriteAllTextAsync(legacyFile, JsonSerializer.Serialize(old));
+
+            var migrated = await new ProfileStorageService(storageFile, legacyFile).LoadAsync();
+            Assert(migrated.Profiles.Count == 1 && migrated.Profiles[0].Name == "Old", "Profile should be migrated");
+            Assert(migrated.Profiles[0].LastSnapshot.ContainsKey("/a"), "Run state should be migrated");
+            Assert(!File.Exists(legacyFile) && File.Exists(legacyFile + ".migrated"), "Old file should be kept as a renamed copy");
+            Assert(!(await File.ReadAllTextAsync(storageFile)).Contains("LastSnapshot"), "New settings must not hold run state");
+
+            // An old file reappearing must not override the new settings
+            old.Profiles[0].Name = "Stale";
+            await File.WriteAllTextAsync(legacyFile, JsonSerializer.Serialize(old));
+            var again = await new ProfileStorageService(storageFile, legacyFile).LoadAsync();
+            Assert(again.Profiles[0].Name == "Old", "Existing settings must win over an old file");
+        }
+        finally
+        {
+            SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static async Task TestMissingSourceStopsBackup()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), "qb_test_missing_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(baseDir, "source");
+        string extraDir = Path.Combine(baseDir, "drive");
+        string dstDir = Path.Combine(baseDir, "destination");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(extraDir);
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(srcDir, "a.txt"), "a");
+            await File.WriteAllTextAsync(Path.Combine(extraDir, "b.txt"), "b");
+
+            var controller = new ProfileController(new ProfileStorageService(Path.Combine(baseDir, "profiles.json")));
+            await controller.InitializeAsync();
+            var profile = await controller.CreateProfileAsync("Missing", dstDir, 15, new[] { srcDir, extraDir });
+
+            using var backup = new BackupController(controller, new DiffEngine(), new ArchiveEngine(), new SchedulerService(TimeSpan.FromSeconds(60)));
+            Assert((await backup.TriggerBackupAsync(profile.Id)).Success, "Initial backup should succeed");
+            DateTime? lastRun = profile.LastRunUtc;
+
+            Directory.Delete(extraDir, recursive: true);
+            var result = await backup.TriggerBackupAsync(profile.Id);
+
+            Assert(!result.Success && result.ErrorMessage!.Contains(extraDir), "Missing source should fail the run and name the path");
+            Assert(Directory.GetFiles(dstDir).Length == 1, "No new archive or temp file should be written");
+            Assert(profile.LastSnapshot.Count == 2 && profile.LastRunUtc == lastRun, "Run state must be unchanged");
+        }
+        finally
+        {
+            SafeDeleteDirectory(baseDir);
         }
     }
 

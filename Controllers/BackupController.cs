@@ -127,7 +127,7 @@ public sealed class BackupController : IBackupController
             if (!diff.HasChanges)
             {
                 profile.LastRunUtc = DateTime.UtcNow;
-                await _profileController.UpdateProfileAsync(profile, linkedCts.Token).ConfigureAwait(false);
+                await _profileController.UpdateRunStateAsync(profile, linkedCts.Token).ConfigureAwait(false);
 
                 var idleProgress = new BackupProgressInfo
                 {
@@ -157,7 +157,7 @@ public sealed class BackupController : IBackupController
             // 5. Update profile snapshot and last run timestamp
             profile.LastSnapshot = currentSnapshot;
             profile.LastRunUtc = DateTime.UtcNow;
-            await _profileController.UpdateProfileAsync(profile, linkedCts.Token).ConfigureAwait(false);
+            await _profileController.UpdateRunStateAsync(profile, linkedCts.Token).ConfigureAwait(false);
 
             var completedResult = BackupResult.SucceededWithArchive(archivePath);
             BackupCompleted?.Invoke(this, new BackupCompletedEventArgs(profile.Id, profile.Name, completedResult));

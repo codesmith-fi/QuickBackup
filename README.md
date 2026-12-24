@@ -62,6 +62,7 @@ classDiagram
 
 * **Zero-Write Idle Diff Engine:**
   * Avoids unnecessary disk writes, storage bloat, and SSD wear.
+  * A configured source that is missing (for example an unmounted drive) fails the run instead of being treated as deleted.
   * Recursively compares source files against the profile's last recorded snapshot using file existence, file size (`FileInfo.Length`), and UTC modification timestamps (`FileInfo.LastWriteTimeUtc`).
   * If no files have been added, modified, or deleted, **no backup archive is created and zero disk space is consumed**.
 
@@ -81,7 +82,8 @@ classDiagram
   * Integrated **"Open in File Manager"** button that reveals the folder in the native OS file explorer (`xdg-open` on Linux, `explorer.exe` on Windows, `open` on macOS).
 
 * **Headless & CLI Friendly:**
-  * All profile configurations and tracked snapshots persist in clean, human-readable JSON (`profiles.json`) allowing manual editing without the GUI.
+  * Profile settings (`profiles.json`) and per-profile run state (`state/<profile id>.json`) persist as human-readable JSON in the user's configuration folder, allowing manual editing without the GUI: `~/.config/QuickBackup` on Linux, `%APPDATA%\QuickBackup` on Windows.
+  * A `profiles.json` found next to the executable (used by v1.2.0 and earlier) is migrated on first start and kept as `profiles.json.migrated`.
   * Built-in verification test suite runnable directly from the CLI via `dotnet run -- --run-tests`.
 
 ---
@@ -98,7 +100,7 @@ QuickBackup strictly adheres to the **Model-View-Controller (MVC)** architectura
 * [`AppConfiguration`](Models/AppConfiguration.cs): Root serializable container for `profiles.json`.
 
 ### 2. Services & Engines (`/Services`)
-* [`ProfileStorageService`](Services/ProfileStorageService.cs): Thread-safe, atomic read/write service for `profiles.json` using `System.Text.Json`.
+* [`ProfileStorageService`](Services/ProfileStorageService.cs): Thread-safe, atomic read/write service for `profiles.json` and the run state files using `System.Text.Json`.
 * [`DiffEngine`](Services/DiffEngine.cs): Recursive tree scanner and snapshot comparator detecting additions, modifications, and removals.
 * [`ArchiveEngine`](Services/ArchiveEngine.cs): Streaming `.zip` compressor with buffered I/O, `IProgress<BackupProgressInfo>` reporting, cancellation cleanup, and snapshot discovery.
 * [`SchedulerService`](Services/SchedulerService.cs): Non-blocking periodic timer (`System.Threading.PeriodicTimer`) checking interval expiration and dispatching `ProfileDue` events asynchronously.

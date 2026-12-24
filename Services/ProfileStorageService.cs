@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using System.Threading;
 using System.Threading.Tasks;
 using QuickBackup.Models;
@@ -9,10 +12,14 @@ using QuickBackup.Models;
 namespace QuickBackup.Services;
 
 /// <summary>
-/// Provides thread-safe, atomic read and write operations for profiles.json using System.Text.Json.
+/// Atomic persistence of profile settings (profiles.json) and per-profile run state (state/&lt;id&gt;.json)
+/// in the user's configuration folder. Settings and run state are kept apart so that recording a
+/// backup run never rewrites the user's settings.
 /// </summary>
 public sealed class ProfileStorageService : IProfileStorageService
 {
+    private const string SettingsFileName = "profiles.json";
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -21,91 +28,72 @@ public sealed class ProfileStorageService : IProfileStorageService
         Converters = { new JsonStringEnumConverter() }
     };
 
+    // Same as JsonOptions, but leaves run state out when writing. Reading still accepts it,
+    // which is what lets the old combined file be migrated.
+    private static readonly JsonSerializerOptions SettingsWriteOptions = new(JsonOptions)
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { OmitRunState } }
+    };
+
+    private sealed class RunState
+    {
+        public DateTime? LastRunUtc { get; set; }
+        public Dictionary<string, FileMetadata>? LastSnapshot { get; set; }
+    }
+
     private readonly SemaphoreSlim _fileLock = new(1, 1);
+    private readonly string? _legacyFilePath;
+
     public string StorageFilePath { get; }
 
-    public ProfileStorageService(string? storageFilePath = null)
+    /// <param name="storageFilePath">Settings file; defaults to the user's configuration folder.</param>
+    /// <param name="legacyFilePath">
+    /// Old combined file to migrate from. Defaults to profiles.json next to the executable
+    /// when the default location is used, and to none otherwise.
+    /// </param>
+    public ProfileStorageService(string? storageFilePath = null, string? legacyFilePath = null)
     {
-        StorageFilePath = !string.IsNullOrWhiteSpace(storageFilePath)
-            ? Path.GetFullPath(storageFilePath)
-            : Path.Combine(AppContext.BaseDirectory, "profiles.json");
-    }
+        bool useDefaultLocation = string.IsNullOrWhiteSpace(storageFilePath);
 
-    public async Task<AppConfiguration> LoadAsync(string? path = null, CancellationToken cancellationToken = default)
-    {
-        string targetPath = ResolvePath(path);
+        StorageFilePath = useDefaultLocation
+            ? Path.Combine(GetDefaultDirectory(), SettingsFileName)
+            : Path.GetFullPath(storageFilePath!);
 
-        await _fileLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        if (!string.IsNullOrWhiteSpace(legacyFilePath))
         {
-            if (!File.Exists(targetPath))
-            {
-                return new AppConfiguration();
-            }
-
-            await using var stream = new FileStream(
-                targetPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read,
-                bufferSize: 4096,
-                useAsync: true);
-
-            if (stream.Length == 0)
-            {
-                return new AppConfiguration();
-            }
-
-            var config = await JsonSerializer.DeserializeAsync<AppConfiguration>(stream, JsonOptions, cancellationToken).ConfigureAwait(false);
-            return config ?? new AppConfiguration();
+            _legacyFilePath = Path.GetFullPath(legacyFilePath);
         }
-        finally
+        else if (useDefaultLocation)
         {
-            _fileLock.Release();
+            _legacyFilePath = Path.Combine(AppContext.BaseDirectory, SettingsFileName);
         }
     }
 
-    public async Task SaveAsync(AppConfiguration config, string? path = null, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// %APPDATA%\QuickBackup on Windows, $XDG_CONFIG_HOME/QuickBackup (~/.config) on Linux.
+    /// </summary>
+    public static string GetDefaultDirectory()
     {
-        ArgumentNullException.ThrowIfNull(config);
-        string targetPath = ResolvePath(path);
-        string directory = Path.GetDirectoryName(targetPath) ?? string.Empty;
+        string root = Environment.GetFolderPath(
+            Environment.SpecialFolder.ApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify);
 
-        if (!string.IsNullOrEmpty(directory))
+        if (string.IsNullOrEmpty(root))
         {
-            Directory.CreateDirectory(directory);
+            throw new InvalidOperationException("The user's configuration folder could not be determined.");
         }
 
-        string tempPath = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-
-        await _fileLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            await using (var stream = new FileStream(
-                tempPath,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                FileShare.None,
-                bufferSize: 4096,
-                useAsync: true))
-            {
-                await JsonSerializer.SerializeAsync(stream, config, JsonOptions, cancellationToken).ConfigureAwait(false);
-                await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            // Atomic replace on both Windows and Linux
-            File.Move(tempPath, targetPath, overwrite: true);
-        }
-        catch
-        {
-            SafeDeleteFile(tempPath);
-            throw;
-        }
-        finally
-        {
-            _fileLock.Release();
-        }
+        return Path.Combine(root, "QuickBackup");
     }
+
+    public Task<AppConfiguration> LoadAsync(string? path = null, CancellationToken cancellationToken = default)
+        => Task.Run(() => Load(path), cancellationToken);
+
+    public Task SaveAsync(AppConfiguration config, string? path = null, CancellationToken cancellationToken = default)
+        => Task.Run(() => Save(config, path), cancellationToken);
+
+    public Task SaveRunStateAsync(BackupProfile profile, CancellationToken cancellationToken = default)
+        => Task.Run(() => SaveRunState(profile), cancellationToken);
 
     public AppConfiguration Load(string? path = null)
     {
@@ -114,24 +102,19 @@ public sealed class ProfileStorageService : IProfileStorageService
         _fileLock.Wait();
         try
         {
-            if (!File.Exists(targetPath))
+            if (PathsEqual(targetPath, StorageFilePath))
             {
-                return new AppConfiguration();
+                MigrateLegacyFile();
             }
 
-            using var stream = new FileStream(
-                targetPath,
-                FileMode.Open,
-                FileAccess.Read,
-                FileShare.Read);
+            var config = ReadJson<AppConfiguration>(targetPath) ?? new AppConfiguration();
 
-            if (stream.Length == 0)
+            foreach (var profile in config.Profiles)
             {
-                return new AppConfiguration();
+                ApplyRunState(targetPath, profile);
             }
 
-            var config = JsonSerializer.Deserialize<AppConfiguration>(stream, JsonOptions);
-            return config ?? new AppConfiguration();
+            return config;
         }
         finally
         {
@@ -139,44 +122,191 @@ public sealed class ProfileStorageService : IProfileStorageService
         }
     }
 
+    /// <summary>
+    /// Writes profile settings only. Run state is written by <see cref="SaveRunStateAsync"/>.
+    /// </summary>
     public void Save(AppConfiguration config, string? path = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         string targetPath = ResolvePath(path);
-        string directory = Path.GetDirectoryName(targetPath) ?? string.Empty;
 
+        _fileLock.Wait();
+        try
+        {
+            WriteJson(targetPath, config, SettingsWriteOptions);
+        }
+        finally
+        {
+            _fileLock.Release();
+        }
+    }
+
+    public void DeleteRunState(string profileId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
+
+        _fileLock.Wait();
+        try
+        {
+            SafeDeleteFile(GetRunStatePath(StorageFilePath, profileId));
+        }
+        finally
+        {
+            _fileLock.Release();
+        }
+    }
+
+    private void SaveRunState(BackupProfile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+
+        _fileLock.Wait();
+        try
+        {
+            WriteRunState(StorageFilePath, profile);
+        }
+        finally
+        {
+            _fileLock.Release();
+        }
+    }
+
+    private void MigrateLegacyFile()
+    {
+        if (_legacyFilePath == null ||
+            PathsEqual(_legacyFilePath, StorageFilePath) ||
+            File.Exists(StorageFilePath) ||
+            !File.Exists(_legacyFilePath))
+        {
+            return;
+        }
+
+        var legacy = ReadJson<AppConfiguration>(_legacyFilePath);
+        if (legacy == null)
+        {
+            return;
+        }
+
+        // The settings file is written last: its existence marks the migration as done.
+        foreach (var profile in legacy.Profiles)
+        {
+            WriteRunState(StorageFilePath, profile);
+        }
+
+        WriteJson(StorageFilePath, legacy, SettingsWriteOptions);
+
+        try
+        {
+            File.Move(_legacyFilePath, _legacyFilePath + ".migrated", overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The program folder may be read-only. The old file is then left as it is.
+        }
+    }
+
+    private static void ApplyRunState(string settingsPath, BackupProfile profile)
+    {
+        string statePath = GetRunStatePath(settingsPath, profile.Id);
+
+        if (!File.Exists(statePath))
+        {
+            // Run state found inside the settings file would be dropped by the next save.
+            if (profile.LastRunUtc.HasValue || profile.LastSnapshot.Count > 0)
+            {
+                WriteRunState(settingsPath, profile);
+            }
+
+            return;
+        }
+
+        RunState? state;
+        try
+        {
+            state = ReadJson<RunState>(statePath);
+        }
+        catch (JsonException)
+        {
+            // A damaged state file only costs one extra full backup.
+            state = null;
+        }
+
+        profile.LastRunUtc = state?.LastRunUtc;
+        profile.LastSnapshot = state?.LastSnapshot ?? new Dictionary<string, FileMetadata>();
+    }
+
+    private static void WriteRunState(string settingsPath, BackupProfile profile)
+    {
+        var state = new RunState { LastRunUtc = profile.LastRunUtc, LastSnapshot = profile.LastSnapshot };
+        WriteJson(GetRunStatePath(settingsPath, profile.Id), state, JsonOptions);
+    }
+
+    private static string GetRunStatePath(string settingsPath, string profileId)
+    {
+        // Ids are GUIDs, but the settings file can be edited by hand.
+        string fileName = new string(profileId.Select(c => char.IsLetterOrDigit(c) || c == '-' ? c : '_').ToArray());
+        return Path.Combine(Path.GetDirectoryName(settingsPath) ?? string.Empty, "state", fileName + ".json");
+    }
+
+    private static T? ReadJson<T>(string path) where T : class
+    {
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return stream.Length == 0 ? null : JsonSerializer.Deserialize<T>(stream, JsonOptions);
+    }
+
+    private static void WriteJson<T>(string path, T value, JsonSerializerOptions options)
+    {
+        string? directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
         }
 
-        string tempPath = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string tempPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
-        _fileLock.Wait();
         try
         {
-            using (var stream = new FileStream(
-                tempPath,
-                FileMode.CreateNew,
-                FileAccess.Write,
-                FileShare.None))
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(stream, config, JsonOptions);
-                stream.Flush();
+                JsonSerializer.Serialize(stream, value, options);
+                stream.Flush(flushToDisk: true);
             }
 
-            File.Move(tempPath, targetPath, overwrite: true);
+            // Atomic replace on both Windows and Linux
+            File.Move(tempPath, path, overwrite: true);
         }
         catch
         {
             SafeDeleteFile(tempPath);
             throw;
         }
-        finally
+    }
+
+    private static void OmitRunState(JsonTypeInfo typeInfo)
+    {
+        if (typeInfo.Type != typeof(BackupProfile))
         {
-            _fileLock.Release();
+            return;
+        }
+
+        foreach (var property in typeInfo.Properties)
+        {
+            if (property.Name is nameof(BackupProfile.LastRunUtc) or nameof(BackupProfile.LastSnapshot))
+            {
+                property.ShouldSerialize = static (_, _) => false;
+            }
         }
     }
+
+    private static bool PathsEqual(string left, string right) => string.Equals(
+        left,
+        right,
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private string ResolvePath(string? path)
     {

@@ -177,16 +177,21 @@ public partial class MainWindow : Window
         SourcePathsListBox.ItemsSource = null;
         SourcePathsListBox.ItemsSource = profile.SourcePaths.ToList();
 
-        LastRunTextBlock.Text = profile.LastRunUtc.HasValue
-            ? profile.LastRunUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
-            : "Never";
-
-        SnapshotCountTextBlock.Text = $"{profile.LastSnapshot?.Count ?? 0} items";
+        ShowRunInfo(profile);
 
         if (ProfileTabControl.SelectedIndex == 1)
         {
             _ = LoadSnapshotsForSelectedProfileAsync();
         }
+    }
+
+    private void ShowRunInfo(BackupProfile profile)
+    {
+        LastRunTextBlock.Text = profile.LastRunUtc.HasValue
+            ? profile.LastRunUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
+            : "Never";
+
+        SnapshotCountTextBlock.Text = $"{profile.LastSnapshot?.Count ?? 0} items";
     }
 
     private void ShowEmptyState()
@@ -693,14 +698,13 @@ public partial class MainWindow : Window
                 BackupProgressBar.Value = 100;
             }
 
-            // If the completed profile is currently viewed, refresh metadata display
+            // Refresh run info only: repopulating the whole editor would discard unsaved edits
             if (_selectedProfile != null && _selectedProfile.Id == e.ProfileId)
             {
                 var refreshed = _profileController.GetProfileById(e.ProfileId);
                 if (refreshed != null)
                 {
-                    _selectedProfile = refreshed;
-                    PopulateEditor(refreshed);
+                    ShowRunInfo(refreshed);
                 }
                 _ = LoadSnapshotsForSelectedProfileAsync();
             }
