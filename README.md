@@ -63,6 +63,7 @@ classDiagram
 * **Zero-Write Idle Diff Engine:**
   * Avoids unnecessary disk writes, storage bloat, and SSD wear.
   * A configured source that is missing (for example an unmounted drive) fails the run instead of being treated as deleted.
+  * So does a source folder that had files at the last backup and has none now, since an unmounted drive can leave an empty folder behind. If you emptied it on purpose, remove it from the profile.
   * Recursively compares source files against the profile's last recorded snapshot using file existence, file size (`FileInfo.Length`), and UTC modification timestamps (`FileInfo.LastWriteTimeUtc`).
   * If no files have been added, modified, or deleted, **no backup archive is created and zero disk space is consumed**.
 

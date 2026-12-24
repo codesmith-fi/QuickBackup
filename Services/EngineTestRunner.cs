@@ -54,6 +54,7 @@ public static class EngineTestRunner
         await RunTest("Settings and Run State Are Stored Separately", TestSettingsAndRunStateSeparation);
         await RunTest("Legacy profiles.json Migration", TestLegacyMigration);
         await RunTest("Missing Source Stops the Backup", TestMissingSourceStopsBackup);
+        await RunTest("Emptied Source Folder Stops the Backup", TestEmptiedSourceStopsBackup);
         await RunTest("DiffEngine Snapshot Scanning and Change Detection", TestDiffEngine);
         await RunTest("ArchiveEngine Zip Creation and Structure Preservation", TestArchiveEngineCreation);
         await RunTest("ArchiveEngine Multiple Sources and Sanitization", TestArchiveEngineMultipleSourcesAndSanitization);
@@ -292,6 +293,53 @@ public static class EngineTestRunner
             Assert(!result.Success && result.ErrorMessage!.Contains(extraDir), "Missing source should fail the run and name the path");
             Assert(Directory.GetFiles(dstDir).Length == 1, "No new archive or temp file should be written");
             Assert(profile.LastSnapshot.Count == 2 && profile.LastRunUtc == lastRun, "Run state must be unchanged");
+        }
+        finally
+        {
+            SafeDeleteDirectory(baseDir);
+        }
+    }
+
+    private static async Task TestEmptiedSourceStopsBackup()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), "qb_test_emptied_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(baseDir, "source");
+        // Shares a name prefix with the other source, so its files must not count for it
+        string mountDir = Path.Combine(baseDir, "sourceMount");
+        string dstDir = Path.Combine(baseDir, "destination");
+        Directory.CreateDirectory(Path.Combine(mountDir, "sub"));
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(srcDir, "a.txt"), "a");
+            string mountedFile = Path.Combine(mountDir, "sub", "b.txt");
+            await File.WriteAllTextAsync(mountedFile, "b");
+
+            var controller = new ProfileController(new ProfileStorageService(Path.Combine(baseDir, "profiles.json")));
+            await controller.InitializeAsync();
+            var profile = await controller.CreateProfileAsync("Emptied", dstDir, 15, new[] { mountDir + Path.DirectorySeparatorChar, srcDir });
+
+            using var backup = new BackupController(controller, new DiffEngine(), new ArchiveEngine(), new SchedulerService(TimeSpan.FromSeconds(60)));
+            Assert((await backup.TriggerBackupAsync(profile.Id)).Success, "Initial backup should succeed");
+
+            // What an unmounted drive leaves behind: the folder, with nothing in it
+            Directory.Delete(Path.Combine(mountDir, "sub"), recursive: true);
+            var result = await backup.TriggerBackupAsync(profile.Id);
+
+            Assert(!result.Success && result.ErrorMessage!.Contains(mountDir), "Emptied source should fail the run and name the folder");
+            Assert(Directory.GetFiles(dstDir).Length == 1, "No new archive should be written");
+            Assert(profile.LastSnapshot.Count == 2, "Run state must be unchanged");
+
+            await File.WriteAllTextAsync(Path.Combine(mountDir, "c.txt"), "c");
+            Assert((await backup.TriggerBackupAsync(profile.Id)).HasChanges, "Backup should resume once the folder has files");
+
+            // Removing the folder from the profile is the way to accept an intentional emptying
+            File.Delete(Path.Combine(mountDir, "c.txt"));
+            profile.SourcePaths = new List<string> { srcDir };
+            await controller.UpdateProfileAsync(profile);
+            var removed = await backup.TriggerBackupAsync(profile.Id);
+            Assert(removed.Success && removed.HasChanges, "Backup should run after the source is removed");
         }
         finally
         {

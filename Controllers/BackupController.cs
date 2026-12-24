@@ -119,6 +119,7 @@ public sealed class BackupController : IBackupController
             var currentSnapshot = await _diffEngine.ScanSourcesAsync(profile.SourcePaths, linkedCts.Token).ConfigureAwait(false);
 
             linkedCts.Token.ThrowIfCancellationRequested();
+            SourcePathCheck.EnsureNoneEmptied(profile.SourcePaths, profile.LastSnapshot, currentSnapshot);
 
             // 2. Compute diff against last snapshot
             var diff = _diffEngine.ComputeDiff(profile.LastSnapshot, currentSnapshot);
