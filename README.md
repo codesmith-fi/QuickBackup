@@ -180,6 +180,20 @@ Launch the graphical user interface:
 dotnet run
 ```
 
+### Background Modes
+Scheduled backups can run without the user interface:
+
+```bash
+dotnet run -- --run-due   # back up the profiles that are due, then exit
+dotnet run -- --daemon    # keep running them until stopped (Ctrl+C or SIGTERM)
+```
+
+* Profiles are re-read before every run, so changes made in the user interface need no restart.
+* While a daemon runs, the user interface leaves the schedule to it. Manual backups still work.
+* A lock per profile keeps a backup and a restore of the same profile from running at once, also across processes.
+* After a failed run the next tries come 1, 2, 4, 8, 16 and 32 minutes later, then hourly. Editing the profile or running it manually tries at once.
+* Lock files and the log (`logs/quickbackup.log`) are in `%LOCALAPPDATA%\QuickBackup` on Windows and `~/.local/share/QuickBackup` on Linux.
+
 ### Running the Automated Test Suite
 Execute the embedded verification test suite covering models, atomic storage, diff engine, archive engine, controllers, schedulers, and snapshot inspectors:
 ```bash

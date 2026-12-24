@@ -19,6 +19,9 @@ public sealed class BackupController : IBackupController
     private readonly IArchiveEngine _archiveEngine;
     private readonly ISchedulerService _schedulerService;
     private readonly IRestoreService _restoreService;
+    private readonly ProfileLocks _locks;
+    private readonly BackupLog? _log;
+    private readonly HashSet<string> _busyLogged = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly object _syncLock = new();
     private readonly Dictionary<string, CancellationTokenSource> _activeCts = new(StringComparer.OrdinalIgnoreCase);
@@ -35,6 +38,8 @@ public sealed class BackupController : IBackupController
         IDiffEngine diffEngine,
         IArchiveEngine archiveEngine,
         ISchedulerService schedulerService,
+        ProfileLocks locks,
+        BackupLog? log = null,
         IRestoreService? restoreService = null)
     {
         _profileController = profileController ?? throw new ArgumentNullException(nameof(profileController));
@@ -42,6 +47,8 @@ public sealed class BackupController : IBackupController
         _archiveEngine = archiveEngine ?? throw new ArgumentNullException(nameof(archiveEngine));
         _schedulerService = schedulerService ?? throw new ArgumentNullException(nameof(schedulerService));
         _restoreService = restoreService ?? new RestoreService();
+        _locks = locks ?? throw new ArgumentNullException(nameof(locks));
+        _log = log;
 
         _schedulerService.ProfileDue += OnSchedulerProfileDue;
     }
@@ -79,7 +86,17 @@ public sealed class BackupController : IBackupController
         return TriggerBackupAsync(profile, null, cancellationToken);
     }
 
-    public async Task<BackupResult> TriggerBackupAsync(BackupProfile profile, string? customLabel, CancellationToken cancellationToken = default)
+    public Task<BackupResult> TriggerBackupAsync(BackupProfile profile, string? customLabel, CancellationToken cancellationToken = default)
+    {
+        return RunBackupAsync(profile, customLabel, scheduled: false, cancellationToken);
+    }
+
+    public Task<BackupResult> RunIfDueAsync(BackupProfile profile, CancellationToken cancellationToken = default)
+    {
+        return RunBackupAsync(profile, null, scheduled: true, cancellationToken);
+    }
+
+    private async Task<BackupResult> RunBackupAsync(BackupProfile profile, string? customLabel, bool scheduled, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
@@ -95,24 +112,49 @@ public sealed class BackupController : IBackupController
         {
             if (_activeCts.ContainsKey(profile.Id))
             {
-                var busyResult = BackupResult.Failed($"A backup operation is already running for profile '{profile.Name}'.");
-                return busyResult;
+                return BackupResult.Busy($"A backup operation is already running for profile '{profile.Name}'.");
             }
 
             linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _activeCts[profile.Id] = linkedCts;
         }
 
-        var initialProgress = new BackupProgressInfo
-        {
-            Percentage = 0,
-            CurrentOperation = "Checking for file changes...",
-            CurrentFileName = string.Empty
-        };
-        ReportProgress(profile.Id, initialProgress);
-
+        IDisposable? profileLock = null;
         try
         {
+            profileLock = _locks.TryAcquireProfile(profile.Id);
+            if (profileLock == null)
+            {
+                var busy = BackupResult.Busy($"Profile '{profile.Name}' is in use by another QuickBackup process.");
+                if (!scheduled)
+                {
+                    BackupCompleted?.Invoke(this, new BackupCompletedEventArgs(profile.Id, profile.Name, busy));
+                }
+
+                LogBusy(profile, busy.ErrorMessage!);
+                return busy;
+            }
+
+            lock (_syncLock)
+            {
+                _busyLogged.Remove(profile.Id);
+            }
+
+            // Another process may have run this profile since it was loaded
+            _profileController.RefreshRunState(profile);
+            if (scheduled && !_schedulerService.IsProfileDue(profile, DateTime.UtcNow))
+            {
+                return BackupResult.NotDue();
+            }
+
+            ReportProgress(profile.Id, new BackupProgressInfo
+            {
+                Percentage = 0,
+                CurrentOperation = "Checking for file changes...",
+                CurrentFileName = string.Empty
+            });
+            _log?.Info($"[{profile.Name}] {(scheduled ? "Scheduled" : "Manual")} backup started.");
+
             linkedCts.Token.ThrowIfCancellationRequested();
 
             // 1. Scan current source state
@@ -128,7 +170,9 @@ public sealed class BackupController : IBackupController
             if (!diff.HasChanges)
             {
                 profile.LastRunUtc = DateTime.UtcNow;
+                ClearFailures(profile);
                 await _profileController.UpdateRunStateAsync(profile, linkedCts.Token).ConfigureAwait(false);
+                _log?.Info($"[{profile.Name}] No changes, nothing to back up.");
 
                 var idleProgress = new BackupProgressInfo
                 {
@@ -158,7 +202,9 @@ public sealed class BackupController : IBackupController
             // 5. Update profile snapshot and last run timestamp
             profile.LastSnapshot = currentSnapshot;
             profile.LastRunUtc = DateTime.UtcNow;
+            ClearFailures(profile);
             await _profileController.UpdateRunStateAsync(profile, linkedCts.Token).ConfigureAwait(false);
+            _log?.Info($"[{profile.Name}] Backup written: {archivePath}");
 
             var completedResult = BackupResult.SucceededWithArchive(archivePath);
             BackupCompleted?.Invoke(this, new BackupCompletedEventArgs(profile.Id, profile.Name, completedResult));
@@ -172,6 +218,7 @@ public sealed class BackupController : IBackupController
                 CurrentOperation = "Backup was cancelled."
             };
             ReportProgress(profile.Id, cancelProgress);
+            _log?.Info($"[{profile.Name}] Backup cancelled.");
 
             var cancelResult = BackupResult.Cancelled();
             BackupCompleted?.Invoke(this, new BackupCompletedEventArgs(profile.Id, profile.Name, cancelResult));
@@ -185,6 +232,7 @@ public sealed class BackupController : IBackupController
                 CurrentOperation = $"Backup failed: {ex.Message}"
             };
             ReportProgress(profile.Id, errorProgress);
+            await RecordFailureAsync(profile, ex.Message, holdsLock: profileLock != null).ConfigureAwait(false);
 
             var errorResult = BackupResult.Failed(ex.Message);
             BackupCompleted?.Invoke(this, new BackupCompletedEventArgs(profile.Id, profile.Name, errorResult));
@@ -192,6 +240,7 @@ public sealed class BackupController : IBackupController
         }
         finally
         {
+            profileLock?.Dispose();
             lock (_syncLock)
             {
                 if (_activeCts.Remove(profile.Id, out var cts))
@@ -201,6 +250,50 @@ public sealed class BackupController : IBackupController
                 _activeProgress.Remove(profile.Id);
             }
         }
+    }
+
+    private static void ClearFailures(BackupProfile profile)
+    {
+        profile.FailureCount = 0;
+        profile.LastFailureUtc = null;
+        profile.FailedSettings = null;
+    }
+
+    private async Task RecordFailureAsync(BackupProfile profile, string error, bool holdsLock)
+    {
+        // Without the lock the run state is not ours to write
+        if (!holdsLock)
+        {
+            _log?.Error($"[{profile.Name}] Backup failed: {error}");
+            return;
+        }
+
+        profile.FailureCount++;
+        profile.LastFailureUtc = DateTime.UtcNow;
+        profile.FailedSettings = profile.SettingsFingerprint();
+        var delay = SchedulerService.RetryDelay(profile.FailureCount);
+        _log?.Error($"[{profile.Name}] Backup failed ({profile.FailureCount} in a row): {error} Next scheduled try in {delay.TotalMinutes:0} min.");
+
+        try
+        {
+            await _profileController.UpdateRunStateAsync(profile).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _log?.Error($"[{profile.Name}] Could not save run state: {ex.Message}");
+        }
+    }
+
+    // A long restore would otherwise add a line on every scheduler tick
+    private void LogBusy(BackupProfile profile, string message)
+    {
+        lock (_syncLock)
+        {
+            if (!_busyLogged.Add(profile.Id))
+                return;
+        }
+
+        _log?.Info($"[{profile.Name}] Skipped: {message}");
     }
 
     public bool CancelBackup(string profileId)
@@ -365,16 +458,37 @@ public sealed class BackupController : IBackupController
             };
         }
 
-        return await _restoreService.RestoreSnapshotAsync(snapshotFullPath, profile, promptOverwriteCallback, cancellationToken).ConfigureAwait(false);
+        using var profileLock = _locks.TryAcquireProfile(profile.Id);
+        if (profileLock == null)
+        {
+            return new RestoreResult
+            {
+                ErrorMessage = $"Profile '{profile.Name}' is being backed up or restored. Try again when it has finished."
+            };
+        }
+
+        _log?.Info($"[{profile.Name}] Restore started: {snapshotFullPath}");
+        var result = await _restoreService.RestoreSnapshotAsync(snapshotFullPath, profile, promptOverwriteCallback, cancellationToken).ConfigureAwait(false);
+
+        string counts = $"restored {result.RestoredCount}, skipped {result.SkippedCount}";
+        if (result.IsCancelled)
+            _log?.Info($"[{profile.Name}] Restore cancelled, {counts}.");
+        else if (result.Success)
+            _log?.Info($"[{profile.Name}] Restore finished, {counts}.");
+        else
+            _log?.Error($"[{profile.Name}] Restore failed, {counts}: {result.ErrorMessage}");
+
+        return result;
     }
 
     private async void OnSchedulerProfileDue(object? sender, ProfileDueEventArgs e)
     {
         try
         {
-            if (!IsBackupRunning(e.Profile.Id))
+            // The daemon takes care of the schedule while it runs
+            if (!IsBackupRunning(e.Profile.Id) && !_locks.IsServiceRunning())
             {
-                await TriggerBackupAsync(e.Profile).ConfigureAwait(false);
+                await RunIfDueAsync(e.Profile).ConfigureAwait(false);
             }
         }
         catch

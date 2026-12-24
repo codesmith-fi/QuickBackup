@@ -39,6 +39,9 @@ public sealed class ProfileStorageService : IProfileStorageService
     {
         public DateTime? LastRunUtc { get; set; }
         public Dictionary<string, FileMetadata>? LastSnapshot { get; set; }
+        public int FailureCount { get; set; }
+        public DateTime? LastFailureUtc { get; set; }
+        public string? FailedSettings { get; set; }
     }
 
     private readonly SemaphoreSlim _fileLock = new(1, 1);
@@ -141,6 +144,22 @@ public sealed class ProfileStorageService : IProfileStorageService
         }
     }
 
+    /// <summary>Replaces the profile's run state with what is on disk, which another process may have written.</summary>
+    public void LoadRunState(BackupProfile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+
+        _fileLock.Wait();
+        try
+        {
+            ApplyRunState(StorageFilePath, profile);
+        }
+        finally
+        {
+            _fileLock.Release();
+        }
+    }
+
     public void DeleteRunState(string profileId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
@@ -233,11 +252,21 @@ public sealed class ProfileStorageService : IProfileStorageService
 
         profile.LastRunUtc = state?.LastRunUtc;
         profile.LastSnapshot = state?.LastSnapshot ?? new Dictionary<string, FileMetadata>();
+        profile.FailureCount = state?.FailureCount ?? 0;
+        profile.LastFailureUtc = state?.LastFailureUtc;
+        profile.FailedSettings = state?.FailedSettings;
     }
 
     private static void WriteRunState(string settingsPath, BackupProfile profile)
     {
-        var state = new RunState { LastRunUtc = profile.LastRunUtc, LastSnapshot = profile.LastSnapshot };
+        var state = new RunState
+        {
+            LastRunUtc = profile.LastRunUtc,
+            LastSnapshot = profile.LastSnapshot,
+            FailureCount = profile.FailureCount,
+            LastFailureUtc = profile.LastFailureUtc,
+            FailedSettings = profile.FailedSettings
+        };
         WriteJson(GetRunStatePath(settingsPath, profile.Id), state, JsonOptions);
     }
 
@@ -255,7 +284,7 @@ public sealed class ProfileStorageService : IProfileStorageService
             return null;
         }
 
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         return stream.Length == 0 ? null : JsonSerializer.Deserialize<T>(stream, JsonOptions);
     }
 
@@ -296,7 +325,9 @@ public sealed class ProfileStorageService : IProfileStorageService
 
         foreach (var property in typeInfo.Properties)
         {
-            if (property.Name is nameof(BackupProfile.LastRunUtc) or nameof(BackupProfile.LastSnapshot))
+            if (property.Name is nameof(BackupProfile.LastRunUtc) or nameof(BackupProfile.LastSnapshot)
+                or nameof(BackupProfile.FailureCount) or nameof(BackupProfile.LastFailureUtc)
+                or nameof(BackupProfile.FailedSettings))
             {
                 property.ShouldSerialize = static (_, _) => false;
             }

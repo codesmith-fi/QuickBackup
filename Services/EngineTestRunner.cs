@@ -69,6 +69,10 @@ public static class EngineTestRunner
         await RunTest("Snapshot Restore Service and Conflict Handling", TestSnapshotRestoreService);
         await RunTest("Snapshot Manifest and Multi-Root Restore", TestSnapshotManifestAndMultiRootRestore);
 
+        await RunTest("Profile Lock Blocks Backup and Restore", TestProfileLock);
+        await RunTest("Retry Delay Grows After Failures", TestRetryBackoff);
+        await RunTest("Background Runner Picks Up Profile Changes and Logs", TestBackgroundRunner);
+
         Console.WriteLine("==================================================");
         Console.WriteLine($"Results: {passed} passed, {failed} failed.");
         Console.WriteLine("==================================================");
@@ -283,7 +287,7 @@ public static class EngineTestRunner
             await controller.InitializeAsync();
             var profile = await controller.CreateProfileAsync("Missing", dstDir, 15, new[] { srcDir, extraDir });
 
-            using var backup = new BackupController(controller, new DiffEngine(), new ArchiveEngine(), new SchedulerService(TimeSpan.FromSeconds(60)));
+            using var backup = new BackupController(controller, new DiffEngine(), new ArchiveEngine(), new SchedulerService(TimeSpan.FromSeconds(60)), TestLocks());
             Assert((await backup.TriggerBackupAsync(profile.Id)).Success, "Initial backup should succeed");
             DateTime? lastRun = profile.LastRunUtc;
 
@@ -320,7 +324,7 @@ public static class EngineTestRunner
             await controller.InitializeAsync();
             var profile = await controller.CreateProfileAsync("Emptied", dstDir, 15, new[] { mountDir + Path.DirectorySeparatorChar, srcDir });
 
-            using var backup = new BackupController(controller, new DiffEngine(), new ArchiveEngine(), new SchedulerService(TimeSpan.FromSeconds(60)));
+            using var backup = new BackupController(controller, new DiffEngine(), new ArchiveEngine(), new SchedulerService(TimeSpan.FromSeconds(60)), TestLocks());
             Assert((await backup.TriggerBackupAsync(profile.Id)).Success, "Initial backup should succeed");
 
             // What an unmounted drive leaves behind: the folder, with nothing in it
@@ -756,7 +760,7 @@ public static class EngineTestRunner
             var archiveEngine = new ArchiveEngine();
             var scheduler = new SchedulerService(TimeSpan.FromSeconds(60));
 
-            using var backupCtrl = new BackupController(profileCtrl, diffEngine, archiveEngine, scheduler);
+            using var backupCtrl = new BackupController(profileCtrl, diffEngine, archiveEngine, scheduler, TestLocks());
 
             // Step 1: Initial backup -> changes exist -> archive created
             var progressEvents = new List<BackupProgressInfo>();
@@ -894,7 +898,7 @@ public static class EngineTestRunner
             var profile = await profileController.CreateProfileAsync("DelTestProfile", destDir, 10, new[] { tempDir });
             var archiveEngine = new ArchiveEngine();
             using var scheduler = new SchedulerService(TimeSpan.FromSeconds(60));
-            using var backupController = new BackupController(profileController, new DiffEngine(), archiveEngine, scheduler);
+            using var backupController = new BackupController(profileController, new DiffEngine(), archiveEngine, scheduler, TestLocks());
 
             string snap1 = Path.Combine(destDir, "DelTestProfile_2026-09-06_01-00-00.zip");
             string snap2 = Path.Combine(destDir, "DelTestProfile_2026-09-06_02-00-00.zip");
@@ -1009,7 +1013,7 @@ public static class EngineTestRunner
 
             var profile = await profileCtrl.CreateProfileAsync("ControllerRPG", dstDir, 10, new[] { srcDir });
             using var scheduler = new SchedulerService(TimeSpan.FromSeconds(60));
-            using var backupCtrl = new BackupController(profileCtrl, new DiffEngine(), engine, scheduler);
+            using var backupCtrl = new BackupController(profileCtrl, new DiffEngine(), engine, scheduler, TestLocks());
 
             var backupResult = await backupCtrl.TriggerBackupAsync(profile.Id, "Boss Fight");
             Assert(backupResult.Success, "Backup with label should succeed");
@@ -1048,7 +1052,7 @@ public static class EngineTestRunner
             var profile = await profileCtrl.CreateProfileAsync("RenameProfile", dstDir, 10, new[] { srcDir });
             var engine = new ArchiveEngine();
             using var scheduler = new SchedulerService(TimeSpan.FromSeconds(60));
-            using var backupCtrl = new BackupController(profileCtrl, new DiffEngine(), engine, scheduler);
+            using var backupCtrl = new BackupController(profileCtrl, new DiffEngine(), engine, scheduler, TestLocks());
 
             // Create initial unlabelled archive
             string initialZip = await engine.CreateArchiveAsync(dstDir, "RenameProfile", new[] { srcDir }, "");
@@ -1227,7 +1231,7 @@ public static class EngineTestRunner
 
             var profile = await profileCtrl.CreateProfileAsync("RestoreTestProfile", dstDir, 10, new[] { srcDir });
             using var scheduler = new SchedulerService(TimeSpan.FromSeconds(60));
-            using var backupCtrl = new BackupController(profileCtrl, new DiffEngine(), archiveEngine, scheduler, restoreService);
+            using var backupCtrl = new BackupController(profileCtrl, new DiffEngine(), archiveEngine, scheduler, TestLocks(), restoreService: restoreService);
 
             // Trigger a backup via controller
             var backupRes = await backupCtrl.TriggerBackupAsync(profile.Id, "ControllerSnap");
@@ -1409,6 +1413,137 @@ public static class EngineTestRunner
         finally
         {
             SafeDeleteDirectory(tempDir);
+        }
+    }
+
+    private static ProfileLocks TestLocks() =>
+        new(Path.Combine(Path.GetTempPath(), "qb_test_locks"));
+
+    private static async Task TestProfileLock()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), "qb_test_lock_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(baseDir, "source");
+        string dstDir = Path.Combine(baseDir, "destination");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(srcDir, "doc.txt"), "content");
+            var profiles = new ProfileController(new ProfileStorageService(Path.Combine(baseDir, "profiles.json")));
+            await profiles.InitializeAsync();
+            var profile = await profiles.CreateProfileAsync("Locked", dstDir, 15, new[] { srcDir });
+
+            var locks = new ProfileLocks(Path.Combine(baseDir, "locks"));
+            using var backup = new BackupController(profiles, new DiffEngine(), new ArchiveEngine(), new SchedulerService(), locks);
+
+            using (var held = locks.TryAcquireProfile(profile.Id))
+            {
+                Assert(held != null, "A free lock must be acquired");
+                Assert(locks.TryAcquireProfile(profile.Id) == null, "A held lock must not be acquired twice");
+
+                var busy = await backup.TriggerBackupAsync(profile.Id);
+                Assert(busy.IsBusy && !Directory.Exists(dstDir), "A locked profile must not be backed up");
+                Assert(profile.FailureCount == 0, "A busy profile is not a failure");
+
+                var restore = await backup.RestoreSnapshotAsync(profile.Id, Path.Combine(dstDir, "x.zip"), _ => Task.FromResult(OverwriteDecision.Cancel));
+                Assert(restore.ErrorMessage?.Contains("being backed up or restored") == true, "A locked profile must not be restored");
+            }
+
+            Assert((await backup.TriggerBackupAsync(profile.Id)).Success, "Backup must run after the lock is released");
+            Assert(!locks.IsServiceRunning(), "No daemon holds the service lock");
+            using (locks.TryAcquireService())
+            {
+                Assert(locks.IsServiceRunning(), "A held service lock means a daemon is running");
+            }
+        }
+        finally
+        {
+            SafeDeleteDirectory(baseDir);
+        }
+    }
+
+    private static async Task TestRetryBackoff()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), "qb_test_backoff_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(baseDir, "source");
+        Directory.CreateDirectory(baseDir);
+
+        try
+        {
+            string storageFile = Path.Combine(baseDir, "profiles.json");
+            var profiles = new ProfileController(new ProfileStorageService(storageFile));
+            await profiles.InitializeAsync();
+            var profile = await profiles.CreateProfileAsync("Failing", Path.Combine(baseDir, "destination"), 1, new[] { srcDir });
+
+            var scheduler = new SchedulerService();
+            using var backup = new BackupController(profiles, new DiffEngine(), new ArchiveEngine(), scheduler, TestLocks());
+
+            Assert(!(await backup.RunIfDueAsync(profile)).Success, "A missing source must fail");
+            Assert((await backup.RunIfDueAsync(profile)).IsNotDue, "A failed profile must wait before the next try");
+
+            DateTime failedAt = profile.LastFailureUtc!.Value;
+            Assert(!scheduler.IsProfileDue(profile, failedAt.AddSeconds(59)), "First retry waits a minute");
+            Assert(scheduler.IsProfileDue(profile, failedAt.AddMinutes(1)), "First retry comes after a minute");
+            profile.FailureCount = 3;
+            Assert(!scheduler.IsProfileDue(profile, failedAt.AddMinutes(3)), "Third retry waits four minutes");
+            Assert(SchedulerService.RetryDelay(1000) == TimeSpan.FromHours(1), "Delay is capped at an hour");
+
+            var reloaded = new ProfileStorageService(storageFile).Load().Profiles.Single();
+            Assert(reloaded.FailureCount == 1, "Failures must be kept in run state across processes");
+            Assert(!File.ReadAllText(storageFile).Contains("FailureCount"), "Failures must not be written to settings");
+
+            profile.DestinationPath = Path.Combine(baseDir, "other");
+            Assert(scheduler.IsProfileDue(profile, failedAt), "An edited profile is tried at once");
+
+            Directory.CreateDirectory(srcDir);
+            await File.WriteAllTextAsync(Path.Combine(srcDir, "doc.txt"), "content");
+            Assert((await backup.TriggerBackupAsync(profile.Id)).Success, "A manual run ignores the delay");
+            Assert(profile.FailureCount == 0, "Success resets the delay");
+        }
+        finally
+        {
+            SafeDeleteDirectory(baseDir);
+        }
+    }
+
+    private static async Task TestBackgroundRunner()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), "qb_test_runner_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(baseDir, "source");
+        string dstDir = Path.Combine(baseDir, "destination");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(srcDir, "doc.txt"), "content");
+            string storageFile = Path.Combine(baseDir, "profiles.json");
+            var locks = new ProfileLocks(Path.Combine(baseDir, "locks"));
+            var log = new BackupLog(Path.Combine(baseDir, "test.log"));
+            var profiles = new ProfileController(new ProfileStorageService(storageFile));
+            var scheduler = new SchedulerService();
+            using var backup = new BackupController(profiles, new DiffEngine(), new ArchiveEngine(), scheduler, locks, log);
+            var runner = new BackgroundRunner(profiles, backup, scheduler, locks, log);
+
+            Assert(await runner.RunDueAsync() == 0, "No profiles is not an error");
+
+            // Added by "the user interface", which has its own copy of the settings
+            var editor = new ProfileController(new ProfileStorageService(storageFile));
+            await editor.InitializeAsync();
+            await editor.CreateProfileAsync("Added", dstDir, 15, new[] { srcDir });
+            string settings = await File.ReadAllTextAsync(storageFile);
+
+            Assert(await runner.RunDueAsync() == 0, "The due run should succeed");
+            Assert(Directory.GetFiles(dstDir, "*.zip").Length == 1, "A profile added later must be backed up");
+            Assert(await File.ReadAllTextAsync(storageFile) == settings, "The runner must not write settings");
+            Assert(File.ReadAllText(log.FilePath).Contains("[Added] Backup written:"), "The run must be logged");
+
+            using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            Assert(await runner.RunDaemonAsync(TimeSpan.FromMilliseconds(50), stop.Token) == 0, "The daemon should stop cleanly");
+            Assert(!locks.IsServiceRunning(), "A stopped daemon releases its lock");
+        }
+        finally
+        {
+            SafeDeleteDirectory(baseDir);
         }
     }
 

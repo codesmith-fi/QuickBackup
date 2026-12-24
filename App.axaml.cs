@@ -30,7 +30,7 @@ public partial class App : Application
             _diffEngine = new DiffEngine();
             _archiveEngine = new ArchiveEngine();
             _schedulerService = new SchedulerService(TimeSpan.FromSeconds(15));
-            _backupController = new BackupController(_profileController, _diffEngine, _archiveEngine, _schedulerService);
+            _backupController = new BackupController(_profileController, _diffEngine, _archiveEngine, _schedulerService, new ProfileLocks(), new BackupLog());
 
             desktop.MainWindow = new MainWindow(_profileController, _backupController);
             desktop.Exit += OnExit;

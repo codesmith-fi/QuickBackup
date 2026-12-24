@@ -189,6 +189,8 @@ public sealed class ProfileController : IProfileController
         ConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    public void RefreshRunState(BackupProfile profile) => _storageService.LoadRunState(profile);
+
     public async Task UpdateRunStateAsync(BackupProfile profile, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -202,6 +204,9 @@ public sealed class ProfileController : IProfileController
 
         current.LastRunUtc = profile.LastRunUtc;
         current.LastSnapshot = profile.LastSnapshot;
+        current.FailureCount = profile.FailureCount;
+        current.LastFailureUtc = profile.LastFailureUtc;
+        current.FailedSettings = profile.FailedSettings;
 
         await _storageService.SaveRunStateAsync(current, cancellationToken).ConfigureAwait(false);
     }
