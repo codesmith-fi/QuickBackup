@@ -1,12 +1,12 @@
 # QuickBackup
 
 [![Build & Release](https://github.com/codesmith-fi/QuickBackup/actions/workflows/release.yml/badge.svg)](https://github.com/codesmith-fi/QuickBackup/actions/workflows/release.yml)
-[![.NET 9](https://img.shields.io/badge/.NET-9.0-512BD4?style=flat&logo=dotnet)](https://dotnet.microsoft.com/)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat&logo=dotnet)](https://dotnet.microsoft.com/)
 [![Avalonia UI](https://img.shields.io/badge/Avalonia-12.1.2-8B5CF6?style=flat&logo=avalonia)](https://avaloniaui.net/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-0078D4?style=flat)](#)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE.md)
 
-**QuickBackup** is a lightweight, high-performance, cross-platform backup utility built with **C# / .NET 9** and **Avalonia UI**. It empowers users to define custom, independent backup profiles that periodically inspect configured directories and files, automatically generating self-contained, timestamped `.zip` archives whenever modifications are detected.
+**QuickBackup** is a lightweight, high-performance, cross-platform backup utility built with **C# / .NET 10** and **Avalonia UI**. It empowers users to define custom, independent backup profiles that periodically inspect configured directories and files, automatically generating self-contained, timestamped `.zip` archives whenever modifications are detected.
 
 ---
 
@@ -156,7 +156,7 @@ QuickBackup/
 ├── MainWindow.axaml                 # Main multi-pane UI layout
 ├── MainWindow.axaml.cs              # Main window code-behind & event wiring
 ├── Program.cs                       # Application entry point & test hook
-├── QuickBackup.csproj               # .NET 9 project configuration
+├── QuickBackup.csproj               # .NET 10 project configuration
 ├── Directory.Build.targets          # Sandbox & build telemetry overrides
 └── README.md                        # Project documentation
 ```
@@ -166,7 +166,7 @@ QuickBackup/
 ## Getting Started
 
 ### Prerequisites
-* [.NET 9.0 SDK](https://dotnet.microsoft.com/download/dotnet/9.0) or newer installed on your machine.
+* [.NET 10.0 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) or newer installed on your machine.
 
 ### Building the Project
 Clone the repository and build using the .NET CLI:

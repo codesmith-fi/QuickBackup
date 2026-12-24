@@ -1,7 +1,7 @@
 # Project Specification: QuickBackup (Cross-Platform Backup Tool)
 
 ## 1. Overview
-QuickBackup is a lightweight, cross-platform backup utility built with **C# / .NET 9** and **Avalonia UI** targeting both Windows and Linux. The tool allows users to define custom backup profiles to periodically inspect and back up configured directories and individual files into a designated target directory.
+QuickBackup is a lightweight, cross-platform backup utility built with **C# / .NET 10** and **Avalonia UI** targeting both Windows and Linux. The tool allows users to define custom backup profiles to periodically inspect and back up configured directories and individual files into a designated target directory.
 
 Whenever changes are detected, the tool creates a **compressed archive (.zip) with a unique timestamped filename** inside the profile's destination directory. The process runs quietly in the background on user-defined intervals, and the GUI provides active visibility (progress bar) and user control (cancellation with confirmation).
 
