@@ -73,6 +73,7 @@ public static class EngineTestRunner
         await RunTest("Profile Lock Blocks Backup and Restore", TestProfileLock);
         await RunTest("Retry Delay Grows After Failures", TestRetryBackoff);
         await RunTest("Background Runner Picks Up Profile Changes and Logs", TestBackgroundRunner);
+        await RunTest("Systemd Service Install, Status and Uninstall", TestSystemdServiceManager);
 
         Console.WriteLine("==================================================");
         Console.WriteLine($"Results: {passed} passed, {failed} failed.");
@@ -1592,6 +1593,62 @@ public static class EngineTestRunner
         finally
         {
             SafeDeleteDirectory(baseDir);
+        }
+    }
+
+    private static async Task TestSystemdServiceManager()
+    {
+        string unitDir = Path.Combine(Path.GetTempPath(), "qb_test_systemd_" + Guid.NewGuid().ToString("N"));
+        string unitPath = Path.Combine(unitDir, SystemdServiceManager.UnitName);
+
+        try
+        {
+            // Stands in for systemctl, so the test never touches the real user session
+            var calls = new List<string>();
+            var reply = new CommandResult(0, "", "");
+            var manager = new SystemdServiceManager(
+                (arguments, _) =>
+                {
+                    calls.Add(string.Join(' ', arguments));
+                    return Task.FromResult(reply);
+                },
+                unitDir);
+
+            Assert((await manager.GetStatusAsync()).State == ServiceState.NotInstalled, "No unit file means not installed");
+
+            await manager.InstallAsync();
+            Assert(File.ReadAllText(unitPath).Contains("\"--daemon\""), "The service must run the daemon");
+            Assert(calls.SequenceEqual(new[] { "daemon-reload", "enable quickbackup.service", "restart quickbackup.service" }), "Install must enable and start");
+
+            reply = new CommandResult(0, "ActiveState=active\nSubState=running\nResult=success\n", "");
+            Assert((await manager.GetStatusAsync()).State == ServiceState.Running, "Active means running");
+            reply = new CommandResult(0, "ActiveState=inactive\nSubState=dead\nResult=success\n", "");
+            Assert((await manager.GetStatusAsync()).State == ServiceState.Stopped, "Inactive means stopped");
+            reply = new CommandResult(0, "ActiveState=activating\nSubState=auto-restart\nResult=exit-code\n", "");
+            Assert((await manager.GetStatusAsync()).State == ServiceState.Failed, "A restart loop is a failure");
+
+            reply = new CommandResult(1, "", "Failed to connect to bus");
+            Assert((await manager.GetStatusAsync()).State == ServiceState.Unavailable, "No bus means unavailable");
+            bool failed = false;
+            try { await manager.StartAsync(); }
+            catch (InvalidOperationException ex) { failed = ex.Message.Contains("bus"); }
+            Assert(failed, "A failed command must be reported");
+
+            reply = new CommandResult(0, "", "");
+            calls.Clear();
+            await manager.UninstallAsync();
+            Assert(!File.Exists(unitPath), "Uninstall must remove the unit file");
+            Assert(calls[0] == "disable --now quickbackup.service", "Uninstall must stop and disable first");
+
+            string unit = SystemdServiceManager.BuildUnit(
+                new[] { "/opt/My Apps/100% $HOME/\"q\"", "--daemon" },
+                new Dictionary<string, string> { ["XDG_DATA_HOME"] = "/data dir" });
+            Assert(unit.Contains("ExecStart=:\"/opt/My Apps/100%% $HOME/\\\"q\\\"\" \"--daemon\"\n"), "Paths must be escaped");
+            Assert(unit.Contains("Environment=\"XDG_DATA_HOME=/data dir\"\n"), "Data folders must be passed on");
+        }
+        finally
+        {
+            SafeDeleteDirectory(unitDir);
         }
     }
 

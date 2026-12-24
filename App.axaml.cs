@@ -32,7 +32,11 @@ public partial class App : Application
             _schedulerService = new SchedulerService(TimeSpan.FromSeconds(15));
             _backupController = new BackupController(_profileController, _diffEngine, _archiveEngine, _schedulerService, new ProfileLocks(), new BackupLog());
 
-            desktop.MainWindow = new MainWindow(_profileController, _backupController);
+            desktop.MainWindow = new MainWindow(
+                _profileController,
+                _backupController,
+                // Windows gets its own implementation (scheduled task)
+                OperatingSystem.IsLinux() ? new SystemdServiceManager() : null);
             desktop.Exit += OnExit;
         }
 
