@@ -180,6 +180,9 @@ Launch the graphical user interface:
 dotnet run
 ```
 
+### Missing Destination
+A destination folder that has received backups is not created again if it disappears or turns up empty, so an unmounted drive does not redirect backups to the system disk. If you removed it on purpose, create the folder and put any file in it.
+
 ### Background Modes
 Scheduled backups can run without the user interface:
 

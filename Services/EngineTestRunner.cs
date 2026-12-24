@@ -69,6 +69,7 @@ public static class EngineTestRunner
         await RunTest("Snapshot Restore Service and Conflict Handling", TestSnapshotRestoreService);
         await RunTest("Snapshot Manifest and Multi-Root Restore", TestSnapshotManifestAndMultiRootRestore);
 
+        await RunTest("Missing Destination Stops the Backup", TestMissingDestinationStopsBackup);
         await RunTest("Profile Lock Blocks Backup and Restore", TestProfileLock);
         await RunTest("Retry Delay Grows After Failures", TestRetryBackoff);
         await RunTest("Background Runner Picks Up Profile Changes and Logs", TestBackgroundRunner);
@@ -295,7 +296,7 @@ public static class EngineTestRunner
             var result = await backup.TriggerBackupAsync(profile.Id);
 
             Assert(!result.Success && result.ErrorMessage!.Contains(extraDir), "Missing source should fail the run and name the path");
-            Assert(Directory.GetFiles(dstDir).Length == 1, "No new archive or temp file should be written");
+            Assert(Directory.GetFiles(dstDir, "*.zip*").Length == 1, "No new archive or temp file should be written");
             Assert(profile.LastSnapshot.Count == 2 && profile.LastRunUtc == lastRun, "Run state must be unchanged");
         }
         finally
@@ -332,7 +333,7 @@ public static class EngineTestRunner
             var result = await backup.TriggerBackupAsync(profile.Id);
 
             Assert(!result.Success && result.ErrorMessage!.Contains(mountDir), "Emptied source should fail the run and name the folder");
-            Assert(Directory.GetFiles(dstDir).Length == 1, "No new archive should be written");
+            Assert(Directory.GetFiles(dstDir, "*.zip*").Length == 1, "No new archive should be written");
             Assert(profile.LastSnapshot.Count == 2, "Run state must be unchanged");
 
             await File.WriteAllTextAsync(Path.Combine(mountDir, "c.txt"), "c");
@@ -1418,6 +1419,53 @@ public static class EngineTestRunner
 
     private static ProfileLocks TestLocks() =>
         new(Path.Combine(Path.GetTempPath(), "qb_test_locks"));
+
+    private static async Task TestMissingDestinationStopsBackup()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), "qb_test_destination_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(baseDir, "source");
+        string dstDir = Path.Combine(baseDir, "drive", "backups");
+        Directory.CreateDirectory(srcDir);
+
+        try
+        {
+            string file = Path.Combine(srcDir, "doc.txt");
+            await File.WriteAllTextAsync(file, "content");
+            var profiles = new ProfileController(new ProfileStorageService(Path.Combine(baseDir, "profiles.json")));
+            await profiles.InitializeAsync();
+            var profile = await profiles.CreateProfileAsync("Drive", dstDir, 15, new[] { srcDir });
+            using var backup = new BackupController(profiles, new DiffEngine(), new ArchiveEngine(), new SchedulerService(), TestLocks());
+
+            var first = await backup.TriggerBackupAsync(profile.Id);
+            Assert(first.Success, "A new destination must be created");
+
+            Directory.Delete(dstDir, recursive: true);
+            await File.WriteAllTextAsync(file, "changed content, longer");
+            var missing = await backup.TriggerBackupAsync(profile.Id);
+            Assert(!missing.Success && !Directory.Exists(dstDir), "A missing destination must not be recreated");
+
+            Directory.CreateDirectory(dstDir);
+            Assert(!(await backup.TriggerBackupAsync(profile.Id)).Success, "An empty mount folder must stop the run");
+            Assert(Directory.GetFiles(dstDir).Length == 0, "Nothing may be written to an empty mount folder");
+
+            await File.WriteAllTextAsync(Path.Combine(dstDir, "other.txt"), "x");
+            var again = await backup.TriggerBackupAsync(profile.Id);
+            Assert(again.Success && again.HasChanges, "Backup must resume when the destination has content");
+
+            foreach (var zip in Directory.GetFiles(dstDir, "*.zip"))
+                File.Delete(zip);
+            File.Delete(Path.Combine(dstDir, "other.txt"));
+            Assert((await backup.TriggerBackupAsync(profile.Id)).Success, "Deleting all snapshots must not block the profile");
+
+            profile.DestinationPath = Path.Combine(baseDir, "new-destination");
+            await File.WriteAllTextAsync(file, "changed once more, even longer than before");
+            Assert((await backup.TriggerBackupAsync(profile.Id)).Success, "A changed destination must be created");
+        }
+        finally
+        {
+            SafeDeleteDirectory(baseDir);
+        }
+    }
 
     private static async Task TestProfileLock()
     {

@@ -42,6 +42,7 @@ public sealed class ProfileStorageService : IProfileStorageService
         public int FailureCount { get; set; }
         public DateTime? LastFailureUtc { get; set; }
         public string? FailedSettings { get; set; }
+        public string? BackupDestination { get; set; }
     }
 
     private readonly SemaphoreSlim _fileLock = new(1, 1);
@@ -255,6 +256,7 @@ public sealed class ProfileStorageService : IProfileStorageService
         profile.FailureCount = state?.FailureCount ?? 0;
         profile.LastFailureUtc = state?.LastFailureUtc;
         profile.FailedSettings = state?.FailedSettings;
+        profile.BackupDestination = state?.BackupDestination;
     }
 
     private static void WriteRunState(string settingsPath, BackupProfile profile)
@@ -265,7 +267,8 @@ public sealed class ProfileStorageService : IProfileStorageService
             LastSnapshot = profile.LastSnapshot,
             FailureCount = profile.FailureCount,
             LastFailureUtc = profile.LastFailureUtc,
-            FailedSettings = profile.FailedSettings
+            FailedSettings = profile.FailedSettings,
+            BackupDestination = profile.BackupDestination
         };
         WriteJson(GetRunStatePath(settingsPath, profile.Id), state, JsonOptions);
     }
@@ -327,7 +330,7 @@ public sealed class ProfileStorageService : IProfileStorageService
         {
             if (property.Name is nameof(BackupProfile.LastRunUtc) or nameof(BackupProfile.LastSnapshot)
                 or nameof(BackupProfile.FailureCount) or nameof(BackupProfile.LastFailureUtc)
-                or nameof(BackupProfile.FailedSettings))
+                or nameof(BackupProfile.FailedSettings) or nameof(BackupProfile.BackupDestination))
             {
                 property.ShouldSerialize = static (_, _) => false;
             }

@@ -207,6 +207,7 @@ public sealed class ProfileController : IProfileController
         current.FailureCount = profile.FailureCount;
         current.LastFailureUtc = profile.LastFailureUtc;
         current.FailedSettings = profile.FailedSettings;
+        current.BackupDestination = profile.BackupDestination;
 
         await _storageService.SaveRunStateAsync(current, cancellationToken).ConfigureAwait(false);
     }

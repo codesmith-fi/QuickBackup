@@ -157,6 +157,8 @@ public sealed class BackupController : IBackupController
 
             linkedCts.Token.ThrowIfCancellationRequested();
 
+            DestinationCheck.EnsureAvailable(profile);
+
             // 1. Scan current source state
             var currentSnapshot = await _diffEngine.ScanSourcesAsync(profile.SourcePaths, linkedCts.Token).ConfigureAwait(false);
 
@@ -200,6 +202,8 @@ public sealed class BackupController : IBackupController
                 profile.Id).ConfigureAwait(false);
 
             // 5. Update profile snapshot and last run timestamp
+            DestinationCheck.Mark(profile.DestinationPath);
+            profile.BackupDestination = profile.DestinationPath;
             profile.LastSnapshot = currentSnapshot;
             profile.LastRunUtc = DateTime.UtcNow;
             ClearFailures(profile);

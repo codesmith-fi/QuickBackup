@@ -22,6 +22,8 @@ public sealed class BackupProfile
     public int FailureCount { get; set; }
     public DateTime? LastFailureUtc { get; set; }
     public string? FailedSettings { get; set; }
+    /// <summary>The destination of the last archive written.</summary>
+    public string? BackupDestination { get; set; }
 
     /// <summary>Changes when the user edits what a backup reads or writes.</summary>
     public string SettingsFingerprint() =>
