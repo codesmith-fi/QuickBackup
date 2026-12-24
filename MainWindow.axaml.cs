@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     private bool _isCreatingNewProfile;
     private string? _activeRunningProfileId;
     private bool _isRestoring;
+    private readonly DispatcherTimer _runInfoTimer;
 
     public MainWindow()
         : this(CreateDefaultControllers())
@@ -36,7 +37,7 @@ public partial class MainWindow : Window
         var diffEngine = new DiffEngine();
         var archiveEngine = new ArchiveEngine();
         var scheduler = new SchedulerService(TimeSpan.FromSeconds(15));
-        var backupCtrl = new BackupController(profileCtrl, diffEngine, archiveEngine, scheduler);
+        var backupCtrl = new BackupController(profileCtrl, diffEngine, archiveEngine, scheduler, new ProfileLocks(), new BackupLog());
         return (profileCtrl, backupCtrl);
     }
 
@@ -51,6 +52,11 @@ public partial class MainWindow : Window
 
         _profileController = profileController ?? throw new ArgumentNullException(nameof(profileController));
         _backupController = backupController ?? throw new ArgumentNullException(nameof(backupController));
+
+        // Picks up runs made by the daemon or --run-due
+        _runInfoTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+        _runInfoTimer.Tick += OnRunInfoTimerTick;
+        _runInfoTimer.Start();
 
         Loaded += OnWindowLoaded;
         Closing += OnWindowClosing;
@@ -107,7 +113,24 @@ public partial class MainWindow : Window
 
     private void OnWindowClosing(object? sender, WindowClosingEventArgs e)
     {
+        _runInfoTimer.Stop();
         _backupController.StopScheduler();
+    }
+
+    private void OnRunInfoTimerTick(object? sender, EventArgs e)
+    {
+        if (_selectedProfile == null || _isCreatingNewProfile || _backupController.IsBackupRunning(_selectedProfile.Id))
+            return;
+
+        try
+        {
+            _profileController.RefreshRunState(_selectedProfile);
+            ShowRunInfo(_selectedProfile);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Tried again on the next tick
+        }
     }
 
     private void OnExitMenuItemClicked(object? sender, RoutedEventArgs e)
@@ -177,16 +200,21 @@ public partial class MainWindow : Window
         SourcePathsListBox.ItemsSource = null;
         SourcePathsListBox.ItemsSource = profile.SourcePaths.ToList();
 
-        LastRunTextBlock.Text = profile.LastRunUtc.HasValue
-            ? profile.LastRunUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
-            : "Never";
-
-        SnapshotCountTextBlock.Text = $"{profile.LastSnapshot?.Count ?? 0} items";
+        ShowRunInfo(profile);
 
         if (ProfileTabControl.SelectedIndex == 1)
         {
             _ = LoadSnapshotsForSelectedProfileAsync();
         }
+    }
+
+    private void ShowRunInfo(BackupProfile profile)
+    {
+        LastRunTextBlock.Text = profile.LastRunUtc.HasValue
+            ? profile.LastRunUtc.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
+            : "Never";
+
+        SnapshotCountTextBlock.Text = $"{profile.LastSnapshot?.Count ?? 0} items";
     }
 
     private void ShowEmptyState()
@@ -693,14 +721,13 @@ public partial class MainWindow : Window
                 BackupProgressBar.Value = 100;
             }
 
-            // If the completed profile is currently viewed, refresh metadata display
+            // Refresh run info only: repopulating the whole editor would discard unsaved edits
             if (_selectedProfile != null && _selectedProfile.Id == e.ProfileId)
             {
                 var refreshed = _profileController.GetProfileById(e.ProfileId);
                 if (refreshed != null)
                 {
-                    _selectedProfile = refreshed;
-                    PopulateEditor(refreshed);
+                    ShowRunInfo(refreshed);
                 }
                 _ = LoadSnapshotsForSelectedProfileAsync();
             }

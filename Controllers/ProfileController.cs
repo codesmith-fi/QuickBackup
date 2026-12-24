@@ -189,6 +189,29 @@ public sealed class ProfileController : IProfileController
         ConfigurationChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    public void RefreshRunState(BackupProfile profile) => _storageService.LoadRunState(profile);
+
+    public async Task UpdateRunStateAsync(BackupProfile profile, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+
+        BackupProfile? current = GetProfileById(profile.Id);
+        if (current == null)
+        {
+            // Deleted while the backup was running
+            return;
+        }
+
+        current.LastRunUtc = profile.LastRunUtc;
+        current.LastSnapshot = profile.LastSnapshot;
+        current.FailureCount = profile.FailureCount;
+        current.LastFailureUtc = profile.LastFailureUtc;
+        current.FailedSettings = profile.FailedSettings;
+        current.BackupDestination = profile.BackupDestination;
+
+        await _storageService.SaveRunStateAsync(current, cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<bool> DeleteProfileAsync(string profileId, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(profileId))
@@ -213,6 +236,7 @@ public sealed class ProfileController : IProfileController
         if (removed)
         {
             await _storageService.SaveAsync(configToSave, cancellationToken: cancellationToken).ConfigureAwait(false);
+            _storageService.DeleteRunState(profileId);
 
             ProfileDeleted?.Invoke(this, profileId);
             ConfigurationChanged?.Invoke(this, EventArgs.Empty);

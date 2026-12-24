@@ -16,4 +16,8 @@ public interface IProfileStorageService
 
     AppConfiguration Load(string? path = null);
     void Save(AppConfiguration config, string? path = null);
+
+    Task SaveRunStateAsync(BackupProfile profile, CancellationToken cancellationToken = default);
+    void LoadRunState(BackupProfile profile);
+    void DeleteRunState(string profileId);
 }

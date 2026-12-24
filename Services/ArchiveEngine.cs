@@ -99,8 +99,11 @@ public sealed class ArchiveEngine : IArchiveEngine
         string finalZipPath = GetUniqueFilePath(targetDir, zipFileName);
         string tempZipPath = finalZipPath + ".tmp";
 
+        var sources = sourcePaths.ToList();
+        SourcePathCheck.EnsureAllExist(sources);
+
         // Collect files to archive and map to relative archive paths
-        var (filesToArchive, mappings) = ResolveFilesToArchive(sourcePaths);
+        var (filesToArchive, mappings) = ResolveFilesToArchive(sources);
 
         long totalBytes = 0;
         foreach (var item in filesToArchive)
@@ -249,6 +252,9 @@ public sealed class ArchiveEngine : IArchiveEngine
                     }
                 }
             }
+
+            // A source that vanished during compression would leave the snapshot incomplete
+            SourcePathCheck.EnsureAllExist(sources);
 
             // Move completed temp archive to final destination
             File.Move(tempZipPath, finalZipPath, overwrite: true);

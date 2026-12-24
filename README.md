@@ -62,6 +62,8 @@ classDiagram
 
 * **Zero-Write Idle Diff Engine:**
   * Avoids unnecessary disk writes, storage bloat, and SSD wear.
+  * A configured source that is missing (for example an unmounted drive) fails the run instead of being treated as deleted.
+  * So does a source folder that had files at the last backup and has none now, since an unmounted drive can leave an empty folder behind. If you emptied it on purpose, remove it from the profile.
   * Recursively compares source files against the profile's last recorded snapshot using file existence, file size (`FileInfo.Length`), and UTC modification timestamps (`FileInfo.LastWriteTimeUtc`).
   * If no files have been added, modified, or deleted, **no backup archive is created and zero disk space is consumed**.
 
@@ -81,7 +83,8 @@ classDiagram
   * Integrated **"Open in File Manager"** button that reveals the folder in the native OS file explorer (`xdg-open` on Linux, `explorer.exe` on Windows, `open` on macOS).
 
 * **Headless & CLI Friendly:**
-  * All profile configurations and tracked snapshots persist in clean, human-readable JSON (`profiles.json`) allowing manual editing without the GUI.
+  * Profile settings (`profiles.json`) and per-profile run state (`state/<profile id>.json`) persist as human-readable JSON in the user's configuration folder, allowing manual editing without the GUI: `~/.config/QuickBackup` on Linux, `%APPDATA%\QuickBackup` on Windows.
+  * A `profiles.json` found next to the executable (used by v1.2.0 and earlier) is migrated on first start and kept as `profiles.json.migrated`.
   * Built-in verification test suite runnable directly from the CLI via `dotnet run -- --run-tests`.
 
 ---
@@ -98,7 +101,7 @@ QuickBackup strictly adheres to the **Model-View-Controller (MVC)** architectura
 * [`AppConfiguration`](Models/AppConfiguration.cs): Root serializable container for `profiles.json`.
 
 ### 2. Services & Engines (`/Services`)
-* [`ProfileStorageService`](Services/ProfileStorageService.cs): Thread-safe, atomic read/write service for `profiles.json` using `System.Text.Json`.
+* [`ProfileStorageService`](Services/ProfileStorageService.cs): Thread-safe, atomic read/write service for `profiles.json` and the run state files using `System.Text.Json`.
 * [`DiffEngine`](Services/DiffEngine.cs): Recursive tree scanner and snapshot comparator detecting additions, modifications, and removals.
 * [`ArchiveEngine`](Services/ArchiveEngine.cs): Streaming `.zip` compressor with buffered I/O, `IProgress<BackupProgressInfo>` reporting, cancellation cleanup, and snapshot discovery.
 * [`SchedulerService`](Services/SchedulerService.cs): Non-blocking periodic timer (`System.Threading.PeriodicTimer`) checking interval expiration and dispatching `ProfileDue` events asynchronously.
@@ -176,6 +179,23 @@ Launch the graphical user interface:
 ```bash
 dotnet run
 ```
+
+### Missing Destination
+A destination folder that has received backups is not created again if it disappears or turns up empty, so an unmounted drive does not redirect backups to the system disk. If you removed it on purpose, create the folder and put any file in it.
+
+### Background Modes
+Scheduled backups can run without the user interface:
+
+```bash
+dotnet run -- --run-due   # back up the profiles that are due, then exit
+dotnet run -- --daemon    # keep running them until stopped (Ctrl+C or SIGTERM)
+```
+
+* Profiles are re-read before every run, so changes made in the user interface need no restart.
+* While a daemon runs, the user interface leaves the schedule to it. Manual backups still work.
+* A lock per profile keeps a backup and a restore of the same profile from running at once, also across processes.
+* After a failed run the next tries come 1, 2, 4, 8, 16 and 32 minutes later, then hourly. Editing the profile or running it manually tries at once.
+* Lock files and the log (`logs/quickbackup.log`) are in `%LOCALAPPDATA%\QuickBackup` on Windows and `~/.local/share/QuickBackup` on Linux.
 
 ### Running the Automated Test Suite
 Execute the embedded verification test suite covering models, atomic storage, diff engine, archive engine, controllers, schedulers, and snapshot inspectors:

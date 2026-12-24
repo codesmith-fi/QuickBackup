@@ -18,6 +18,13 @@ class Program
             return;
         }
 
+        // Background modes never initialize Avalonia, so they work without a display
+        if (args.Length > 0 && args[0] is "--run-due" or "--daemon")
+        {
+            Environment.Exit(QuickBackup.Controllers.BackgroundRunner.RunAsync(args[0] == "--daemon").GetAwaiter().GetResult());
+            return;
+        }
+
         BuildAvaloniaApp()
             .StartWithClassicDesktopLifetime(args);
     }

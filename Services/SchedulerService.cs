@@ -125,6 +125,13 @@ public sealed class SchedulerService : ISchedulerService
             return false;
         }
 
+        // After a failure the retry delay decides, unless the user has since changed the profile
+        if (profile.FailureCount > 0 && profile.LastFailureUtc.HasValue)
+        {
+            return profile.FailedSettings != profile.SettingsFingerprint() ||
+                nowUtc - profile.LastFailureUtc.Value >= RetryDelay(profile.FailureCount);
+        }
+
         if (!profile.LastRunUtc.HasValue)
         {
             return true;
@@ -132,6 +139,10 @@ public sealed class SchedulerService : ISchedulerService
 
         return (nowUtc - profile.LastRunUtc.Value).TotalMinutes >= profile.IntervalMinutes;
     }
+
+    /// <summary>1, 2, 4, 8, 16 and 32 minutes after consecutive failures, then every hour.</summary>
+    public static TimeSpan RetryDelay(int failureCount) =>
+        TimeSpan.FromMinutes(failureCount > 6 ? 60 : 1 << Math.Max(failureCount - 1, 0));
 
     private async Task ExecuteTimerLoopAsync(CancellationToken cancellationToken)
     {

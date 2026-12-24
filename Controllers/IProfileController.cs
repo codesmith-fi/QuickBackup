@@ -44,6 +44,11 @@ public interface IProfileController
         CancellationToken cancellationToken = default);
 
     Task UpdateProfileAsync(BackupProfile profile, CancellationToken cancellationToken = default);
+    /// <summary>Persists the outcome of a backup run without rewriting profile settings.</summary>
+    /// <summary>Re-reads the profile's run state, which another process may have written.</summary>
+    void RefreshRunState(BackupProfile profile);
+
+    Task UpdateRunStateAsync(BackupProfile profile, CancellationToken cancellationToken = default);
     Task<bool> DeleteProfileAsync(string profileId, CancellationToken cancellationToken = default);
 
     BackupProfile? GetProfileById(string profileId);
