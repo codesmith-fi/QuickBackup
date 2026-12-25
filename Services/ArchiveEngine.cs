@@ -539,6 +539,68 @@ public sealed class ArchiveEngine : IArchiveEngine
         }, cancellationToken);
     }
 
+    public PruneResult PruneSnapshots(BackupProfile profile, string newArchivePath)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentException.ThrowIfNullOrWhiteSpace(newArchivePath);
+
+        var deleted = new List<string>();
+        var errors = new List<string>();
+        string newPath = Path.GetFullPath(newArchivePath);
+
+        // Without the new archive or an id there is nothing safe to compare against
+        if (string.IsNullOrWhiteSpace(profile.Id) || !File.Exists(newPath))
+            return new PruneResult(deleted, errors);
+
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var older = new List<(string Path, DateTime CreatedAtUtc)>();
+
+        foreach (var snapshot in GetSnapshots(profile.DestinationPath, profile.Name))
+        {
+            if (string.Equals(snapshot.FullPath, newPath, comparison))
+                continue;
+
+            // The file name alone is not proof: "Work_Old_<time>.zip" may belong to a profile named "Work_Old"
+            var manifest = TryReadManifest(snapshot.FullPath);
+            if (manifest != null && string.Equals(manifest.ProfileId, profile.Id, StringComparison.OrdinalIgnoreCase))
+                older.Add((snapshot.FullPath, manifest.CreatedAtUtc));
+        }
+
+        foreach (var (path, _) in older.OrderByDescending(s => s.CreatedAtUtc).Skip(profile.MaxSnapshots - 1))
+        {
+            try
+            {
+                if (DeleteSnapshot(path))
+                    deleted.Add(path);
+            }
+            catch (InvalidOperationException ex)
+            {
+                errors.Add(ex.Message);
+            }
+        }
+
+        return new PruneResult(deleted, errors);
+    }
+
+    private static SnapshotManifest? TryReadManifest(string zipPath)
+    {
+        try
+        {
+            using var archive = ZipFile.OpenRead(zipPath);
+            var entry = archive.GetEntry(".manifest.json");
+            if (entry == null)
+                return null;
+
+            using var stream = entry.Open();
+            return JsonSerializer.Deserialize<SnapshotManifest>(stream);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            // An archive that cannot be read is left alone
+            return null;
+        }
+    }
+
     public void OpenFolderInExplorer(string folderPath)
     {
         if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))

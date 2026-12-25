@@ -289,6 +289,7 @@ public partial class MainWindow : Window
         ProfileNameTextBox.Text = profile.Name;
         ProfileEnabledSwitch.IsChecked = profile.IsEnabled;
         IntervalNumericUpDown.Value = profile.IntervalMinutes;
+        MaxSnapshotsNumericUpDown.Value = profile.MaxSnapshots;
         DestinationPathTextBox.Text = profile.DestinationPath;
 
         SourcePathsListBox.ItemsSource = null;
@@ -568,12 +569,14 @@ public partial class MainWindow : Window
         string name = ProfileNameTextBox.Text?.Trim() ?? string.Empty;
         bool isEnabled = ProfileEnabledSwitch.IsChecked ?? true;
         int interval = (int)(IntervalNumericUpDown.Value ?? 15);
+        int maxSnapshots = (int)(MaxSnapshotsNumericUpDown.Value ?? _selectedProfile.MaxSnapshots);
         string destination = DestinationPathTextBox.Text?.Trim() ?? string.Empty;
         var sources = (SourcePathsListBox.ItemsSource as IEnumerable<string>)?.ToList() ?? new List<string>();
 
         _selectedProfile.Name = name;
         _selectedProfile.IsEnabled = isEnabled;
         _selectedProfile.IntervalMinutes = interval;
+        _selectedProfile.MaxSnapshots = maxSnapshots;
         _selectedProfile.DestinationPath = destination;
         _selectedProfile.SourcePaths = sources;
 
@@ -588,7 +591,7 @@ public partial class MainWindow : Window
         {
             if (_isCreatingNewProfile)
             {
-                var created = await _profileController.CreateProfileAsync(name, destination, interval, sources, isEnabled);
+                var created = await _profileController.CreateProfileAsync(name, destination, interval, sources, isEnabled, maxSnapshots);
                 _isCreatingNewProfile = false;
                 _selectedProfile = created;
                 StatusLabel.Text = $"Profile '{name}' created and saved successfully.";

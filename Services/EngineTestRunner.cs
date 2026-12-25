@@ -69,6 +69,8 @@ public static class EngineTestRunner
         await RunTest("Snapshot Restore Service and Conflict Handling", TestSnapshotRestoreService);
         await RunTest("Snapshot Manifest and Multi-Root Restore", TestSnapshotManifestAndMultiRootRestore);
 
+        await RunTest("Snapshot Limit Setting Is Clamped and Saved", TestSnapshotLimitSetting);
+        await RunTest("Snapshot Limit Deletes Only the Profile's Oldest Archives", TestSnapshotPruning);
         await RunTest("Missing Destination Stops the Backup", TestMissingDestinationStopsBackup);
         await RunTest("Profile Lock Blocks Backup and Restore", TestProfileLock);
         await RunTest("Retry Delay Grows After Failures", TestRetryBackoff);
@@ -1462,6 +1464,95 @@ public static class EngineTestRunner
             profile.DestinationPath = Path.Combine(baseDir, "new-destination");
             await File.WriteAllTextAsync(file, "changed once more, even longer than before");
             Assert((await backup.TriggerBackupAsync(profile.Id)).Success, "A changed destination must be created");
+        }
+        finally
+        {
+            SafeDeleteDirectory(baseDir);
+        }
+    }
+
+    private static async Task TestSnapshotLimitSetting()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), "qb_test_limit_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(baseDir);
+
+        try
+        {
+            Assert(new BackupProfile().MaxSnapshots == 2, "The default must be 2");
+            Assert(new BackupProfile { MaxSnapshots = 0 }.MaxSnapshots == 2, "The minimum must be 2");
+            Assert(new BackupProfile { MaxSnapshots = 99 }.MaxSnapshots == 20, "The maximum must be 20");
+
+            string settings = Path.Combine(baseDir, "profiles.json");
+            var profiles = new ProfileController(new ProfileStorageService(settings));
+            await profiles.InitializeAsync();
+            var profile = await profiles.CreateProfileAsync("Limit", baseDir, 15, new[] { baseDir }, maxSnapshots: 7);
+
+            var reloaded = new ProfileController(new ProfileStorageService(settings));
+            await reloaded.InitializeAsync();
+            Assert(reloaded.GetProfileById(profile.Id)!.MaxSnapshots == 7, "The limit must be saved");
+
+            await File.WriteAllTextAsync(settings, "{\"Profiles\":[{\"Id\":\"old\",\"Name\":\"Old\"}]}");
+            await reloaded.InitializeAsync();
+            Assert(reloaded.GetProfileById("old")!.MaxSnapshots == 2, "Older settings files get the default");
+        }
+        finally
+        {
+            SafeDeleteDirectory(baseDir);
+        }
+    }
+
+    private static async Task TestSnapshotPruning()
+    {
+        string baseDir = Path.Combine(Path.GetTempPath(), "qb_test_prune_" + Guid.NewGuid().ToString("N"));
+        string srcDir = Path.Combine(baseDir, "source");
+        string dstDir = Path.Combine(baseDir, "destination");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(dstDir);
+
+        try
+        {
+            string file = Path.Combine(srcDir, "doc.txt");
+            await File.WriteAllTextAsync(file, "1");
+            var profiles = new ProfileController(new ProfileStorageService(Path.Combine(baseDir, "profiles.json")));
+            await profiles.InitializeAsync();
+            var profile = await profiles.CreateProfileAsync("Work", dstDir, 15, new[] { srcDir }, maxSnapshots: 3);
+            var engine = new ArchiveEngine();
+            using var backup = new BackupController(profiles, new DiffEngine(), engine, new SchedulerService(), TestLocks());
+
+            // Others in the same folder, all with names that match this profile's pattern
+            string neighbour = await engine.CreateArchiveAsync(dstDir, "Work", new[] { srcDir }, "Old", null, default, "other-id");
+            string noId = await engine.CreateArchiveAsync(dstDir, "Work", new[] { srcDir });
+            string noManifest = Path.Combine(dstDir, "Work_2020-01-01_00-00-00.zip");
+            using (var zip = ZipFile.Open(noManifest, ZipArchiveMode.Create))
+                zip.CreateEntry("file.txt");
+            string notZip = Path.Combine(dstDir, "Work_2020-01-02_00-00-00.zip");
+            await File.WriteAllTextAsync(notZip, "not a zip");
+            var others = new[] { neighbour, noId, noManifest, notZip };
+
+            var own = new List<string>();
+            async Task BackUp(string? label = null)
+            {
+                await File.AppendAllTextAsync(file, "more");
+                var result = await backup.TriggerBackupAsync(profile.Id, label);
+                Assert(result.Success && result.HasChanges, "Backup should succeed");
+                own.Add(result.ArchivePath!);
+            }
+
+            await BackUp("Keepsake");
+            await BackUp();
+            await BackUp();
+            Assert(own.All(File.Exists), "Nothing is deleted up to the limit");
+
+            await BackUp();
+            Assert(!File.Exists(own[0]) && own.Skip(1).All(File.Exists), "Only the oldest goes, labelled or not");
+
+            profile.MaxSnapshots = 2;
+            await BackUp();
+            Assert(own.Take(3).All(p => !File.Exists(p)) && own.Skip(3).All(File.Exists), "A lowered limit removes several");
+            Assert(others.All(File.Exists), "Archives that are not this profile's own must stay");
+
+            var idle = await backup.TriggerBackupAsync(profile.Id);
+            Assert(!idle.HasChanges && own.Skip(3).All(File.Exists), "A run without changes deletes nothing");
         }
         finally
         {
