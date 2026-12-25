@@ -58,6 +58,7 @@ classDiagram
 * **Multi-Profile Management:**
   * Configure multiple independent backup profiles (e.g., "Game Saves", "Work Documents", "Project Code").
   * Each profile defines its own destination directory, check interval (minutes), and arbitrary list of source directories (recursively traversed) or individual files.
+  * Each profile keeps at most a set number of snapshots (2–20, default 2). After a new backup the oldest ones beyond the limit are deleted, including labelled ones. Only archives whose manifest names that profile are deleted.
   * Individual profile toggle: enable or disable automated background checks per profile.
 
 * **Zero-Write Idle Diff Engine:**

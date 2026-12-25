@@ -126,6 +126,7 @@ public sealed class ProfileController : IProfileController
         int intervalMinutes,
         IEnumerable<string> sourcePaths,
         bool isEnabled = true,
+        int maxSnapshots = BackupProfile.DefaultSnapshotLimit,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(sourcePaths);
@@ -136,7 +137,8 @@ public sealed class ProfileController : IProfileController
             DestinationPath = destinationPath?.Trim() ?? string.Empty,
             IntervalMinutes = intervalMinutes,
             SourcePaths = sourcePaths.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p.Trim()).ToList(),
-            IsEnabled = isEnabled
+            IsEnabled = isEnabled,
+            MaxSnapshots = maxSnapshots
         };
 
         var validation = ValidateProfile(profile);

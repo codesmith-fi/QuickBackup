@@ -209,6 +209,7 @@ public sealed class BackupController : IBackupController
             ClearFailures(profile);
             await _profileController.UpdateRunStateAsync(profile, linkedCts.Token).ConfigureAwait(false);
             _log?.Info($"[{profile.Name}] Backup written: {archivePath}");
+            PruneOldSnapshots(profile, archivePath);
 
             var completedResult = BackupResult.SucceededWithArchive(archivePath);
             BackupCompleted?.Invoke(this, new BackupCompletedEventArgs(profile.Id, profile.Name, completedResult));
@@ -254,6 +255,18 @@ public sealed class BackupController : IBackupController
                 _activeProgress.Remove(profile.Id);
             }
         }
+    }
+
+    // Runs under the profile lock, so a restore cannot lose its archive. A failure here does not fail the backup.
+    private void PruneOldSnapshots(BackupProfile profile, string newArchivePath)
+    {
+        var pruned = _archiveEngine.PruneSnapshots(profile, newArchivePath);
+
+        foreach (var path in pruned.Deleted)
+            _log?.Info($"[{profile.Name}] Old backup deleted (keeping {profile.MaxSnapshots}): {path}");
+
+        foreach (var error in pruned.Errors)
+            _log?.Error($"[{profile.Name}] {error}");
     }
 
     private static void ClearFailures(BackupProfile profile)

@@ -41,6 +41,7 @@ public interface IProfileController
         int intervalMinutes,
         IEnumerable<string> sourcePaths,
         bool isEnabled = true,
+        int maxSnapshots = BackupProfile.DefaultSnapshotLimit,
         CancellationToken cancellationToken = default);
 
     Task UpdateProfileAsync(BackupProfile profile, CancellationToken cancellationToken = default);

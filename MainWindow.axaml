@@ -143,20 +143,29 @@
                                 </StackPanel>
 
                                 <!-- Enabled & Interval -->
-                                <Grid ColumnDefinitions="*,*">
+                                <Grid ColumnDefinitions="*,Auto,Auto">
                                     <StackPanel Grid.Column="0" Spacing="6" Margin="0,0,12,0">
                                         <TextBlock Text="Automatic Scheduler" FontWeight="Medium" />
                                         <ToggleSwitch Name="ProfileEnabledSwitch"
                                                       OnContent="Enabled"
                                                       OffContent="Disabled" />
                                     </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="6">
-                                        <TextBlock Text="Backup Interval (Minutes)" FontWeight="Medium" />
+                                    <StackPanel Grid.Column="1" Spacing="6" Width="130" Margin="0,0,12,0">
+                                        <TextBlock Text="Interval (Minutes)" FontWeight="Medium" />
                                         <NumericUpDown Name="IntervalNumericUpDown"
                                                        Minimum="1"
                                                        Maximum="10080"
                                                        FormatString="0"
                                                        Value="15" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2" Spacing="6" Width="130">
+                                        <TextBlock Text="Backups to Keep" FontWeight="Medium" />
+                                        <NumericUpDown Name="MaxSnapshotsNumericUpDown"
+                                                       Minimum="2"
+                                                       Maximum="20"
+                                                       FormatString="0"
+                                                       Value="2"
+                                                       ToolTip.Tip="When there are more backups than this, the oldest is deleted after the next backup (2-20)." />
                                     </StackPanel>
                                 </Grid>
 
