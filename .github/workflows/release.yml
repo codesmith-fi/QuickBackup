@@ -33,16 +33,17 @@ jobs:
       - name: Build and package distribution archives
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          make linux
-          make win
+          # Tag v1.30 gives version 1.30
+          make linux VERSION="${GITHUB_REF_NAME#v}"
+          make win VERSION="${GITHUB_REF_NAME#v}"
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/QuickBackup-linux-x64.tar.gz
-            dist/QuickBackup-win-x64.zip
+            dist/QuickBackup-linux-x64-*.tar.gz
+            dist/QuickBackup-win-x64-*.zip
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

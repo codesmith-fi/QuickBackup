@@ -1,6 +1,7 @@
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using QuickBackup.Models;
 
 namespace QuickBackup.Views;
 
@@ -9,6 +10,7 @@ public partial class AboutDialog : Window
     public AboutDialog()
     {
         InitializeComponent();
+        AppNameTextBlock.Text = $"QuickBackup {AppInfo.Version}";
 
         OkButton.Click += OnOkClicked;
     }

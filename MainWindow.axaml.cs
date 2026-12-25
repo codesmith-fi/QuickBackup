@@ -53,6 +53,7 @@ public partial class MainWindow : Window
     public MainWindow(IProfileController profileController, IBackupController backupController, IServiceManager? serviceManager = null)
     {
         InitializeComponent();
+        Title = $"QuickBackup {AppInfo.Version} by Erno Pakarinen";
 
         _profileController = profileController ?? throw new ArgumentNullException(nameof(profileController));
         _backupController = backupController ?? throw new ArgumentNullException(nameof(backupController));

@@ -131,6 +131,7 @@ QuickBackup/
 │   └── IProfileController.cs        # Profile controller interface
 ├── Models/
 │   ├── AppConfiguration.cs          # Root configuration container (profiles.json)
+│   ├── AppInfo.cs                   # Version number given to the build
 │   ├── BackupProfile.cs             # Profile entity & snapshot map
 │   ├── BackupProgressInfo.cs        # Live progress reporting data model
 │   ├── FileMetadata.cs              # File diff tracking record
@@ -246,23 +247,30 @@ dotnet run -- --run-tests
 You can use the provided `Makefile` to quickly build and package binaries into `./dist/`:
 
 ```bash
-make linux        # Builds Linux standalone binary (dist/linux/QuickBackup)
-make win          # Builds Windows standalone executable (dist/windows/QuickBackup.exe)
-make package-all  # Cleans and builds both Linux and Windows distribution packages
+make linux VERSION=1.30        # dist/QuickBackup-linux-x64-1.30.tar.gz
+make win VERSION=1.30          # dist/QuickBackup-win-x64-1.30.zip
+make package-all VERSION=1.30  # Cleans and builds both distribution packages
 make test         # Runs the verification test suite
 make clean        # Cleans dist/, bin/, and obj/ directories
 ```
+
+Each package contains the executable and this README. The unpacked binaries are left in `dist/linux/` and `dist/windows/`. Packaging needs `make`, `tar` and `zip`.
+
+#### Version number
+`VERSION` is shown in the window title (`QuickBackup 1.30 by Erno Pakarinen`), in **Help → About** and in the package file names. Without it the version is `0.0.0-dev`. It must start with a number, such as `1.30`, `1.30.1` or `1.30-beta`.
+
+Pushing a tag such as `v1.30` to GitHub builds both packages with version `1.30` and attaches them to a GitHub release.
 
 Or using `dotnet publish` directly:
 
 **Linux (x64):**
 ```bash
-dotnet publish -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true
+dotnet publish -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -p:Version=1.30
 ```
 
 **Windows (x64):**
 ```bash
-dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true
+dotnet publish -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:Version=1.30
 ```
 
 ---
